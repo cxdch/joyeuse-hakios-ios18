@@ -100,7 +100,7 @@ else
 fi
 
 head1 "What is already built here"
-if [ -f fw-modem/modem.mdt ]; then ok "phone firmware pulled (fw-*/)"; else warn "no fw-modem/ yet" "with the phone on adb: devices/redwood/pull-firmware.sh, or pull-firmware-root.sh if that gets nothing"; fi
+if [ -f fw-modem/modem.mdt ]; then ok "phone firmware pulled (fw-*/)"; else warn "no fw-modem/ yet" "with the phone on adb: devices/${DEVICE:-redwood}/pull-firmware.sh (DEVICE=miatoll for a Redmi Note 9S), or pull-firmware-root.sh if that gets nothing"; fi
 if [ -f userland/system.apfs ] && [ -f userland/root.apfs ]; then ok "userland/system.apfs and root.apfs"; else warn "no iOS images yet" "make unpack IPSW=your.ipsw (iOS 16.5 20F66 for iPhone X, which you get yourself), then PREBUILT=1 REST=1 MODEM=1 SYSTEM=1 userland/build.sh (~8 GB)"; fi
 
 head1 "Phone"

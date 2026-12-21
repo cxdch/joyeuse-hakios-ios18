@@ -45,7 +45,11 @@
  *   thermal_log=<s>    a summary line this often (0: only on a rise; 60)
  *   thermal_stop=<C>   stop the run at this temperature (0: never; 105)
  *   thermal_tm0=<pa>, thermal_tm1=<pa>  the two blocks' readings, when this is not the reference phone
- *                      (0xc263000 and 0xc265000)
+ *                      (0xc263000 and 0xc265000; miatoll's are at the same addresses)
+ *
+ * miatoll (SM7125): its own table (miatoll_sensors, 15 + 10 sensors from its device tree), chosen by the SoC base the loader
+ * gives (0x00100000). The status words are tsens v2's on both (Linux tsens-v2.c drives miatoll's qcom,tsens24xx as well).
+ * NOT yet run on a miatoll.
  */
 #include <stdint.h>
 #include <kern/clock.h>
@@ -90,14 +94,14 @@ say(const char *format, ...)
 #define TEMP_MIN_TENTHS         (-400)
 #define TEMP_MAX_TENTHS         1600
 
-/* made by tools/dt-thermal.py from the phone's device tree: name, block, sensor, slow down at, gives up at (millidegrees) */
+/* redwood's (POCO X5 Pro), made by tools/dt-thermal.py from its device tree: name, block, sensor, slow down at, gives up at (millidegrees) */
 static const struct sensor_info {
 	const char *    name;
 	uint32_t        tm;
 	uint32_t        number;
 	int32_t         slow_mc;
 	int32_t         limit_mc;
-} sensors[] = {
+} redwood_sensors[] = {
 	{ "aoss-0", 0xc263000, 0, 115000, 125000 },
 	{ "cpu-0-0", 0xc263000, 1, 110000, 125000 },
 	{ "cpu-0-1", 0xc263000, 2, 110000, 125000 },
@@ -126,13 +130,55 @@ static const struct sensor_info {
 	{ "mdmss-3", 0xc265000, 10, 95000, 125000 },
 	{ "camera-0", 0xc265000, 11, 100000, 125000 },
 };
-#define NSENSORS        ((unsigned)(sizeof(sensors) / sizeof(sensors[0])))
+
+/*
+ * miatoll (Redmi Note 9S family, SM7125 "atoll"): tools/dt-thermal.py on devices/miatoll/prebuilt/miatoll.dtb, whose TSENS
+ * blocks are qcom,tsens24xx with their readings at the same two addresses as redwood's (tsens@c222000: 0xc263000, 15 sensors;
+ * tsens@c223000: 0xc265000, 10). Sensor 0 of the first block has only a low-temperature ("-lowf") zone in that tree; it is the
+ * always-on block's sensor like aoss-1, and has aoss-1's numbers here.
+ */
+static const struct sensor_info miatoll_sensors[] = {
+	{ "aoss-0", 0xc263000, 0, 115000, 125000 },
+	{ "cpu-0-0", 0xc263000, 1, 110000, 125000 },
+	{ "cpu-0-1", 0xc263000, 2, 110000, 125000 },
+	{ "cpu-0-2", 0xc263000, 3, 110000, 125000 },
+	{ "cpu-0-3", 0xc263000, 4, 110000, 125000 },
+	{ "cpu-0-4", 0xc263000, 5, 110000, 125000 },
+	{ "cpu-0-5", 0xc263000, 6, 110000, 125000 },
+	{ "cpuss-0", 0xc263000, 7, 115000, 125000 },
+	{ "cpuss-1", 0xc263000, 8, 115000, 125000 },
+	{ "cpu-1-0", 0xc263000, 9, 110000, 125000 },
+	{ "cpu-1-1", 0xc263000, 10, 110000, 125000 },
+	{ "cpu-1-2", 0xc263000, 11, 110000, 125000 },
+	{ "cpu-1-3", 0xc263000, 12, 110000, 125000 },
+	{ "gpuss-0", 0xc263000, 13, 115000, 125000 },
+	{ "gpuss-1", 0xc263000, 14, 115000, 125000 },
+	{ "aoss-1", 0xc265000, 0, 115000, 125000 },
+	{ "cwlan", 0xc265000, 1, 115000, 125000 },
+	{ "video", 0xc265000, 2, 115000, 125000 },
+	{ "ddr-0", 0xc265000, 3, 115000, 125000 },
+	{ "q6-hvx", 0xc265000, 4, 95000, 125000 },
+	{ "camera", 0xc265000, 5, 115000, 125000 },
+	{ "mdm-core", 0xc265000, 6, 115000, 125000 },
+	{ "mdm-dsp", 0xc265000, 7, 115000, 125000 },
+	{ "npu", 0xc265000, 8, 95000, 125000 },
+	{ "ddr-1", 0xc265000, 9, 115000, 125000 },
+};
+
+#define COUNT(table)    ((unsigned)(sizeof(table) / sizeof(table[0])))
+#define MAX_SENSORS     (COUNT(redwood_sensors) > COUNT(miatoll_sensors) ? COUNT(redwood_sensors) : COUNT(miatoll_sensors))
+#define MIATOLL_SOC_BASE        0x00100000ul    /* where the loader says miatoll's peripherals begin (hakios.cpufreq.c) */
+extern vm_offset_t pe_arm_get_soc_base_phys(void);
+
+/* the phone's table, chosen in thermal_init() */
+static const struct sensor_info *sensors = redwood_sensors;
+static unsigned nsensors = COUNT(redwood_sensors);
 #define REFERENCE_TM0   0xc263000u
 #define REFERENCE_TM1   0xc265000u
 
 static vm_offset_t tm_va[2];
 static uint32_t tm_pa[2] = { REFERENCE_TM0, REFERENCE_TM1 };
-static int32_t tenths[NSENSORS];                /* the last good reading; INT32_MIN: none yet */
+static int32_t tenths[MAX_SENSORS];                /* the last good reading; INT32_MIN: none yet */
 static uint32_t poll_ms = 2000, log_seconds = 60, stop_celsius = 105;
 static uint64_t last_log, reads;
 static int strikes, last_step;
@@ -140,7 +186,7 @@ static bool stopping;
 
 static int thermal_max_mc = -273000;
 static char thermal_hottest[16] = "";
-static char thermal_list[NSENSORS * 16 + 8];
+static char thermal_list[MAX_SENSORS * 16 + 8];
 static int thermal_reads_value;
 
 SYSCTL_INT(_kern_hakios, OID_AUTO, thermal_max_mc, CTLFLAG_RD | CTLFLAG_LOCKED, &thermal_max_mc, 0,
@@ -175,7 +221,7 @@ look(void)
 	char list[sizeof(thermal_list)], one[16];
 
 	list[0] = 0;
-	for (unsigned i = 0; i < NSENSORS; i++) {
+	for (unsigned i = 0; i < nsensors; i++) {
 		uint32_t status = *(volatile uint32_t *)(tm_va[sensors[i].tm == REFERENCE_TM0 ? 0 : 1] + TM_STATUS(sensors[i].number));
 		int32_t value = (int32_t)(status << 20) >> 20;
 
@@ -212,7 +258,7 @@ look(void)
 	seconds /= NSEC_PER_SEC;
 	if (step > last_step || last_log == 0 || (log_seconds != 0 && seconds >= log_seconds)) {
 		text_of(one, sizeof(one), hottest);
-		say("thermal: %u of %u sensors read; hottest %s at %s C; %s\n", good, NSENSORS, sensors[hot].name, one, thermal_list);
+		say("thermal: %u of %u sensors read; hottest %s at %s C; %s\n", good, nsensors, sensors[hot].name, one, thermal_list);
 		last_log = now;
 	}
 	last_step = step;
@@ -254,7 +300,11 @@ thermal_init(void)
 	if (!PE_parse_boot_argn("thermal", &enabled, sizeof(enabled)) || !enabled) {
 		return;
 	}
-	for (unsigned i = 0; i < NSENSORS; i++) {
+	if (pe_arm_get_soc_base_phys() == MIATOLL_SOC_BASE) {
+		sensors = miatoll_sensors;
+		nsensors = COUNT(miatoll_sensors);
+	}
+	for (unsigned i = 0; i < nsensors; i++) {
 		tenths[i] = INT32_MIN;
 	}
 	(void)PE_parse_boot_argn("thermal_tm0", &tm_pa[0], sizeof(tm_pa[0]));
@@ -275,7 +325,7 @@ thermal_init(void)
 			return;
 		}
 	}
-	say("thermal: %u sensors in two blocks (%#x, %#x), every %u ms; stop at %u C%s\n", NSENSORS, tm_pa[0], tm_pa[1], poll_ms,
+	say("thermal: %u sensors in two blocks (%#x, %#x), every %u ms; stop at %u C%s\n", nsensors, tm_pa[0], tm_pa[1], poll_ms,
 	    stop_celsius, stop_celsius ? "" : " (off)");
 	call = thread_call_allocate(tick, NULL);
 	tick(NULL, NULL);

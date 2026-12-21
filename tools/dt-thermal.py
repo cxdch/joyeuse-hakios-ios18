@@ -35,7 +35,9 @@ def main():
     nodes = mod.nodes_of(open(args[0], "rb").read())
     phandle_reg = {}
     for path, props in nodes.items():
-        if "compatible" in props and b"qcom,tsens26xx" in props["compatible"] and "phandle" in props:
+        # tsens26xx: redwood's (SC7280); tsens24xx: miatoll's (SM7125). Both are Linux's tsens-v2, the readings alike
+        if "compatible" in props and (b"qcom,tsens26xx" in props["compatible"] or b"qcom,tsens24xx" in props["compatible"]) \
+                and "phandle" in props:
             reg = cells(props["reg"])             # srot base/size, tm base/size
             phandle_reg[cells(props["phandle"])[0]] = reg[2] if len(reg) >= 4 else reg[0]
     zones = []
@@ -54,23 +56,28 @@ def main():
                 trips.append((temp, kind))
         zones.append((parts[-1], phandle_reg[ts[0]], ts[1] if len(ts) > 1 else 0, sorted(trips)))
     # one row a sensor: the vendor has a "-step" zone (where it starts to slow things down) and a "-usr" zone (where
-    # it gives up) for most; the name is the zone's without that suffix
+    # it gives up) for most, and some a "-lowf" zone (a low-temperature warning, its trip far below); the name is the zone's
+    # without that suffix, and a "-lowf" zone's trips are not the ones the driver wants
     sensors = {}
     for name, tm, sensor, trips in zones:
-        for suffix in ("-step", "-usr"):
+        zone_name = name
+        for suffix in ("-step", "-usr", "-lowf"):
             if name.endswith(suffix):
                 name = name[:-len(suffix)]
         row = sensors.setdefault((tm, sensor), {"name": name, "temps": []})
-        row["temps"] += [t for t, _k in trips]
+        if not zone_name.endswith("-lowf"):
+            row["temps"] += [t for t, _k in trips]
     if "--c" in sys.argv:
         print("/* made by tools/dt-thermal.py from the phone's device tree: sensor, the TSENS block it is in (the address of its")
         print(" * readings), its number there, the temperature the vendor starts to slow down at, and the one it gives up at,")
         print(" * in millidegrees */")
         for (tm, sensor), row in sorted(sensors.items(), key=lambda kv: (kv[0][0], kv[0][1])):
-            print('	{ "%s", %#x, %u, %d, %d },' % (row["name"], tm, sensor, min(row["temps"]), max(row["temps"])))
+            temps = row["temps"] or [0]
+            print('	{ "%s", %#x, %u, %d, %d },' % (row["name"], tm, sensor, min(temps), max(temps)))
     else:
         for (tm, sensor), row in sorted(sensors.items(), key=lambda kv: (kv[0][0], kv[0][1])):
-            print("%-14s tm=%#x sensor=%-2d slow down at %d, gives up at %d" % (row["name"], tm, sensor, min(row["temps"]), max(row["temps"])))
+            temps = row["temps"] or [0]
+            print("%-14s tm=%#x sensor=%-2d slow down at %d, gives up at %d" % (row["name"], tm, sensor, min(temps), max(temps)))
 
 
 main()

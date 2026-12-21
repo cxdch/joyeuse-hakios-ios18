@@ -216,6 +216,8 @@ static const struct { uint32_t id; const char *name; } known[] = {
 	{ 415, "SM8350" }, { 439, "SM8350" }, { 457, "SM8450" }, { 475, "SC7280 (SM7325, \"yupik\")" },
 	{ 487, "SC7280" }, { 497, "QCM6490" }, { 498, "QCS6490" }, { 483, "SM6350" }, { 434, "SM6350" },
 	{ 480, "SM7225" }, { 459, "SM7225" }, { 416, "SM8250" }, { 356, "SM8250" },
+	/* miatoll's family ("atoll"), as Linux's dt-bindings/arm/qcom,ids.h numbers them; not yet read off a miatoll */
+	{ 443, "SM7125 (\"atoll\")" }, { 407, "SM6250 (\"atoll\")" }, { 425, "SC7180" },
 };
 
 static const char *
