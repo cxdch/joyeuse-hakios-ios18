@@ -10,7 +10,8 @@
  *   a618=6  ... the signed zap shader (fw/a615_zap.*) through TrustZone
  *   a618=7  ... the command processor (fw/a630_sqe.fw): a ring, out of secure mode, a word and a fence written to memory
  *
- *   a618_slow=MS  says and waits before each step the bus could hang on, for a log that shows which one did
+ *   a618=100      nothing but the notes of a run before that hung the phone (NOTES_PA below)
+ *   a618_slow=MS  waits before each step the bus could hang on (less than WDT_SECONDS)
  *
  * Each stage stops at its first failure. The firmware is the phone's own (/vendor/firmware), in the small image's fw/.
  *
@@ -50,10 +51,131 @@
 #include "miatoll.h"
 #include "scm.h"
 
-#define printf darwin_say
+extern boolean_t pmap_valid_page(ppnum_t pn);
+
+/*
+ * A register nobody answers for stops the whole SoC, the loader and its log with it. So what this driver says is kept
+ * as well in memory that a restart leaves alone -- the middle of the second crash record of dt: ramoops@9d800000, which
+ * Android's kernel writes only if it crashes twice -- and the next run says it; and the SoC's own watchdog
+ * (dt: qcom,wdt@17c10000, on its 32 kHz clock) restarts the phone when no line has been said for WDT_SECONDS.
+ */
+#define NOTES_PA        0x9d8c0000ull
+#define NOTES_SIZE      0x10000u
+#define NOTES_MAGIC     0x38313661u             /* "a618" */
+#define WDT_PA          0x17c10000
+#define WDT_RST         0x04
+#define WDT_EN          0x08
+#define WDT_BARK        0x10
+#define WDT_BITE        0x14
+#define WDT_SECONDS     12u
+
+static volatile uint32_t *notes;                /* magic, length, then the text */
+static vm_offset_t wdt;
+
+static void
+wdt_write(uint32_t reg, uint32_t value)
+{
+	*(volatile uint32_t *)(wdt + reg) = value;
+	darwin_barrier();
+}
+
+static void __printflike(1, 2)
+say(const char *format, ...)
+{
+	char line[400];
+	va_list list;
+
+	va_start(list, format);
+	vsnprintf(line, sizeof(line), format, list);
+	va_end(list);
+	if (notes != NULL) {
+		volatile char *text = (volatile char *)(notes + 2);
+		uint32_t at = notes[1];
+
+		for (const char *c = line; *c != 0 && at < NOTES_SIZE - 8; c++) {
+			text[at++] = *c;
+		}
+		darwin_barrier();
+		notes[1] = at;
+		darwin_barrier();
+	}
+	if (wdt != 0) {
+		wdt_write(WDT_RST, 1);
+	}
+	darwin_say("%s", line);
+}
+
+/* What the run before this one said last, if it was not given back in order; then the notes are this run's. */
+static void
+notes_open(void)
+{
+	volatile uint32_t *kept;
+	uint32_t length;
+
+	if (pmap_valid_page((ppnum_t)(NOTES_PA >> PAGE_SHIFT))) {
+		darwin_say("a618: the place of the notes is memory this kernel uses: none are kept\n");
+		return;
+	}
+	if ((kept = (volatile uint32_t *)ml_io_map_wcomb(NOTES_PA, NOTES_SIZE)) == NULL) {
+		return;
+	}
+	length = kept[1];
+	if (kept[0] == NOTES_MAGIC && length != 0 && length <= NOTES_SIZE - 8) {
+		volatile char *text = (volatile char *)(kept + 2);
+		char line[200];
+		uint32_t n = 0;
+
+		darwin_say("a618: before: a run did not end; what it said:\n");
+		for (uint32_t i = 0; i < length; i++) {
+			if (text[i] != '\n') {
+				line[n++] = text[i];
+			}
+			if (text[i] == '\n' || n == sizeof(line) - 1 || i + 1 == length) {
+				line[n] = 0;
+				darwin_say("a618: before: %s\n", line);
+				n = 0;
+			}
+		}
+	} else {
+		darwin_say("a618: before: no notes of an earlier run (%#x, %u)\n", kept[0], length);
+	}
+	kept[1] = 0;
+	kept[0] = NOTES_MAGIC;
+	darwin_barrier();
+	notes = kept;
+}
+
+static void
+wdt_on(void)
+{
+	if ((wdt = ml_io_map(WDT_PA, 0x1000)) == 0) {
+		return;
+	}
+	wdt_write(WDT_EN, 0);
+	wdt_write(WDT_RST, 1);
+	wdt_write(WDT_BARK, WDT_SECONDS * 32765);
+	wdt_write(WDT_BITE, WDT_SECONDS * 32765);
+	wdt_write(WDT_EN, 1);
+	say("a618: the watchdog is on (%#x), %u s\n", *(volatile uint32_t *)(wdt + WDT_EN), WDT_SECONDS);
+}
+
+static void
+wdt_off_and_notes_closed(void)
+{
+	if (wdt != 0) {
+		wdt_write(WDT_EN, 0);
+		wdt = 0;
+	}
+	if (notes != NULL) {
+		notes[1] = 0;
+		darwin_barrier();
+		notes = NULL;
+	}
+}
+
+#define printf say
 
 extern const uint8_t *darwin_image_file(const char *dir, const char *name, uint64_t *size, int *disk_out);
-extern boolean_t pmap_valid_page(ppnum_t pn);
 
 static bool zap_load(void);
 static bool zap_shutdown(void);
@@ -255,10 +377,7 @@ static vm_offset_t gcc, cc, gmu, gpu_regs, smmu_base;
 static int a618_mode;
 static int a618_slow;           /* a618_slow=MS: waited before each step that a bus could hang on */
 
-/*
- * What comes next, said before it is done. A register nobody answers for stops the whole SoC, the loader and its log
- * with it: with a618_slow the bench (BENCH_FOLLOW=1) has fetched this line by then, and the last one names the culprit.
- */
+/* What comes next, said before it is done: after a hang the last of these lines names the culprit. */
 static void __printflike(1, 2)
 next(const char *format, ...)
 {
@@ -2474,7 +2593,12 @@ static void
 a618_thread(void *arg, wait_result_t wr)
 {
 #pragma unused(arg, wr)
-	a618_run(a618_mode);
+	notes_open();
+	if (a618_mode < 100) {          /* (a618=100: only what the run before this one said) */
+		wdt_on();
+		a618_run(a618_mode);
+	}
+	wdt_off_and_notes_closed();
 	(void)thread_terminate(current_thread());
 }
 
@@ -2487,7 +2611,7 @@ miatoll_a618_init(void)
 		return;
 	}
 	(void)PE_parse_boot_argn("a618_slow", &a618_slow, sizeof(a618_slow));
-	if (a618_mode > 7) {
+	if (a618_mode > 7 && a618_mode < 100) {
 		a618_mode = 7;
 	}
 	if (kernel_thread_start(a618_thread, NULL, &thread) == KERN_SUCCESS) {
