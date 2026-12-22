@@ -483,6 +483,12 @@ echo "/darwin/lib/libdarwin-locationd.dylib locationd" >> $T/etc/inject.conf
 # saves written in the order it is read, so it reads back at launch (darwin/userland/inject_weather.c; WeatherCore's
 # part in every one of them, Weather's own only in Weather)
 echo "/darwin/lib/libdarwin-weather.dylib Weather WeatherWidget WeatherIntents WeatherAppIntents WeatherDiagnosticExtension WeatherPoster Fitness" >> $T/etc/inject.conf
+# iOS 18 (18.7.8): not these. The island's library rewrites MobileGestalt's code where 26 and 27 have a function, and
+# SpringBoard ran into the middle of it (signal 4 at every start); locationd's links CoreGPS by a path 18 has not.
+if python3 -c 'import plistlib, sys; sys.exit(int(plistlib.load(open(sys.argv[1], "rb"))["ProductVersion"].split(".")[0]) >= 26)' \
+	"$IOS/BuildManifest.plist"; then
+	sed_inplace -e '/libdarwin-island/d' -e '/libdarwin-locationd/d' -e '/libdarwin-gnss/d' "$T/etc/inject.conf"
+fi
 # STOREFRONT=1: the App Store's SAP (Mescal) signature from sapd on the phone, and a storefront answered, so the
 # storefront-token request is signed and amp-api returns the catalog (components/apple-id/src/inject_store.c, inject_mescal.m).
 # STORE_FROM_VAR=1 puts the store library in /var instead, with a copy of it in var.skel so it is always

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Our libraries for iOS 26/27, arm64e, into $OBJ (darwin/userland/env.sh): the ones the kernel inserts into
 # a few processes (etc/inject.conf of the small image), and the audio server's output device.
-# BUILD: the iOS build they are for (23G90 = 26.6.2, 24B119 = 27.2); default: the unpacked IPSW's.
+# BUILD: the iOS build they are for (22H352 = 18.7.8, 23G90 = 26.6.2, 24B119 = 27.2); default: the unpacked IPSW's.
 set -e
 RN=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=env.sh
@@ -28,6 +28,8 @@ cp -R "$US/src/board" "$O/src/"    # (the headers the libraries share with the k
 #     with PosterBoard a launch angel again (mkimage26.py) it opens, where 16.5's is black
 SB_DEFS=()
 case $BUILD in
+# iOS 18.7.8 (iPhone11,8): from the cache's own method lists; the activation state and the reason are both at +8, as on 16.5
+22H352)	SB_ACTIVATION=0x1d883ca2c SB_SETUP=0x1d89926f4 SB_SNAPSHOT_FORMAT=0x222f1be90 SB_LONG_PRESS=0x1d8cd467c SB_POSTER='' ;;
 23G90)	SB_ACTIVATION=0x22450fdc0 SB_SETUP=0x224675b68 SB_SNAPSHOT_FORMAT='' SB_LONG_PRESS='' SB_POSTER='' ;;
 24B119)	SB_ACTIVATION=0x2274356b8 SB_SETUP=0x22757d3fc SB_SNAPSHOT_FORMAT=0x2b42c8d38 SB_LONG_PRESS=0x227922350 SB_POSTER=0x2272817c4 SB_DEFS=(-DDARWIN_IOS27) ;;   # 27.2: the reason at +0x38 now; the hook passes 0 on
 *)	echo "inj26.sh: no SpringBoard addresses for $BUILD: those hooks will be left alone" >&2

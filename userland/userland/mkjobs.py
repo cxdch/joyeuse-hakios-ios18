@@ -370,7 +370,7 @@ if rest:
         if not name.endswith('.plist') or label in labels or any(word in label for word in DENY):
             continue
         with open(f'{directory}/{name}', 'rb') as f:
-            job = plistlib.load(f)
+            job = plistlib.loads(f.read().lstrip(b'\n'))       # (iOS 18.7.8's arkitd: an empty line before the XML)
         program = job.get('Program') or (job.get('ProgramArguments') or [''])[0]
         if not job.get('MachServices') or not present(program):
             continue

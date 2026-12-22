@@ -155,7 +155,33 @@ diff --git a/osfmk/ipc/ipc_policy.c b/osfmk/ipc/ipc_policy.c
  #include <ipc/ipc_service_port.h>
  #include <ipc/port.h>
  
-@@ -2031,6 +2032,28 @@ ipc_sec_policy_configs_validate(void)
+@@ -100,6 +101,14 @@ TUNABLE(bool, ool_port_array_enforced, "ool_port_array_enforced", true);
+ 
+ TUNABLE(bool, cv_notif_port_required_enforced, "cv_notif_port_required_enforced", false);
+ 
++/*
++ * darwin: ipc_opted_out=1, for a user space older than this kernel (iOS 18.7.8): every task is opted out of the port
++ * policies its system was not written for, by the flag this kernel has for old programs on macOS. Without it SpringBoard
++ * (port arrays: kGUARD_EXC_DESCRIPTOR_VIOLATION) and runningboardd and pkd (reply ports:
++ * kGUARD_EXC_REQUIRE_REPLY_PORT_SEMANTICS) were killed at every start.
++ */
++static TUNABLE(bool, ipc_opted_out, "ipc_opted_out", false);
++
+ #pragma mark policy options
+ 
+ inline bool
+@@ -146,6 +155,10 @@ ipc_policy_for_task(task_t task)
+ 	}
+ #endif /* XNU_TARGET_OS_OSX */
+ 
++	if (ipc_opted_out) {
++		policy |= IPC_SPACE_POLICY_OPTED_OUT;
++	}
++
+ 	if (task_has_ipc_containment_vessel(task)) {
+ 		policy |= IPC_SPACE_POLICY_CONTAINED;
+ 	}
+@@ -2031,6 +2044,28 @@ ipc_sec_policy_configs_validate(void)
  STARTUP(TUNABLES, STARTUP_RANK_LAST, ipc_sec_policy_configs_validate);
  #endif /* DEVELOPMENT || DEBUG */
  

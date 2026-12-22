@@ -57,7 +57,9 @@ forced_answer(CFStringRef key)
 {
 	char name[64] = "";
 
-	if (key == NULL || !CFStringGetCString(key, name, sizeof(name), kCFStringEncodingUTF8)) {
+	/* (iOS 18.7.8 asks with a dictionary as well: taken for a string it ended the daemon at every start) */
+	if (key == NULL || CFGetTypeID(key) != CFStringGetTypeID() ||
+	    !CFStringGetCString(key, name, sizeof(name), kCFStringEncodingUTF8)) {
 		return -2147483647 - 1;
 	}
 	if (strcmp(name, "CertificateProductionStatus") == 0) {
@@ -131,6 +133,13 @@ new_get_state(id self, SEL _cmd, void (^block)(id, id))
 	void (^wrapped)(id, id) = ^(id state, id err) {
 		char s[128] = "(nil)";
 
+		/* (iOS 18.7.8's is a dictionary too: should_hactivate above has made it an activated phone's, so it goes on
+		 * as it is; read as a string it ended the daemon at every ask) */
+		if (state != NULL && CFGetTypeID((CFTypeRef)state) != CFStringGetTypeID()) {
+			say("darwin: mad: getActivationState -> not a string, handed on as it is (err %p)\n", (void *)err);
+			block(state, err);
+			return;
+		}
 		if (state != NULL) {
 			CFStringGetCString((CFStringRef)state, s, sizeof(s), kCFStringEncodingUTF8);
 		}

@@ -775,6 +775,12 @@ def main():
             continue
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         os.symlink(target, dst)
+    # iOS 18's dyld opens the cache here and nowhere else when no cryptex is grafted (18.7.8: "no dyld cache", and launchd
+    # found no libSystem); iOS 26's looks in the cryptex by itself
+    caches = os.path.join(WORK, 'System/Library/Caches/com.apple.dyld')
+    if not os.path.lexists(caches):
+        os.makedirs(os.path.dirname(caches), exist_ok=True)
+        os.symlink('/' + CACHE_DIR, caches)
     # the audio server's output device (root26-darwin.sh): the HAL loads plug-ins from this directory only
     hal = os.path.join(WORK, 'System/Library/Audio/Plug-Ins/HAL/DarwinAudio.driver')
     if not os.path.lexists(hal):
