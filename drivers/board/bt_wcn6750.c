@@ -986,28 +986,55 @@ uart_divide(uint32_t rate)
 	wr(SE(GENI_SER_S_CLK_CFG), divider << 4 | 1);
 }
 
-/* The engine's own loopback (TX to RX, RFR to CTS), before the controller has power: whether the UART works at all */
+/*
+ * The engine's own loopback (TX to RX, RFR to CTS), before the controller has power: whether the UART works at all, and
+ * how fast it really is. The samples it takes for a bit are chosen by its wrapper's version, as Linux does (16 from 2.5
+ * on, 32 before); the SM7125's says 2.7 and that phone's own driver counts 32 (msm_geni_serial.c, UART_OVERSAMPLING). At
+ * half the speed the controller never answers: so the time the bytes take is measured, and the count put right by it.
+ */
 static void
 uart_loopback(void)
 {
-	static const uint8_t probe[] = { 0x55, 0xa5, 0x0f, 0xf0, 0x3c, 0x01, 0x02, 0x03 };
+	static const uint8_t probe[32] = { 0x55, 0xa5, 0x0f, 0xf0, 0x3c, 0x01, 0x02, 0x03 };
+	const uint32_t should = (uint32_t)(10ull * sizeof(probe) * 1000000 / baud);     /* us: eight bits, a start, a stop */
 	uint8_t back[sizeof(probe)];
-	uint64_t deadline;
-	unsigned got = 0;
 
-	wr(SE(SE_UART_LOOPBACK_CFG), 3);
-	sleep_us(1000);
-	if (transmit(probe, sizeof(probe))) {
-		deadline = now_us() + 100000;
-		while (got < sizeof(probe) && receive_byte(&back[got], deadline, false)) {
-			got++;
+	for (unsigned way = 0; way < 2; way++) {
+		uint64_t began, deadline;
+		uint32_t took = 0, other = sampling;
+		unsigned got = 0;
+
+		wr(SE(SE_UART_LOOPBACK_CFG), 3);
+		sleep_us(1000);
+		began = now_us();
+		if (transmit(probe, sizeof(probe))) {
+			took = (uint32_t)(now_us() - began);
+			deadline = now_us() + 100000;
+			while (got < sizeof(probe) && receive_byte(&back[got], deadline, false)) {
+				got++;
+			}
 		}
+		wr(SE(SE_UART_LOOPBACK_CFG), 0);
+		say("bt: the UART's own loopback: %u of %u bytes back%s (%02x %02x %02x %02x ...), sent in %u us (%u at %u baud); "
+		    "%u samples a bit\n", got, (unsigned)sizeof(probe),
+		    got == sizeof(probe) && !memcmp(back, probe, sizeof(probe)) ? ", the same" : "", got > 0 ? back[0] : 0,
+		    got > 1 ? back[1] : 0, got > 2 ? back[2] : 0, got > 3 ? back[3] : 0, took, should, baud, sampling);
+		if (took > should + should / 2 && sampling == 16) {
+			other = 32;
+		} else if (took != 0 && took < should - should / 3 && sampling == 32) {
+			other = 16;
+		}
+		uart_stop_rx();
+		if (other != sampling) {
+			say("bt: the engine takes %u samples a bit, not %u\n", other, sampling);
+			sampling = other;
+			uart_divide(baud);
+			uart_restart_rx();
+			continue;
+		}
+		uart_restart_rx();
+		break;
 	}
-	wr(SE(SE_UART_LOOPBACK_CFG), 0);
-	say("bt: the UART's own loopback: %u of %u bytes back%s (%02x %02x %02x %02x ...)\n", got, (unsigned)sizeof(probe),
-	    got == sizeof(probe) && !memcmp(back, probe, sizeof(probe)) ? ", the same" : "", got > 0 ? back[0] : 0,
-	    got > 1 ? back[1] : 0, got > 2 ? back[2] : 0, got > 3 ? back[3] : 0);
-	uart_restart_rx();
 }
 
 /* ---- H4 events ------------------------------------------------------------------------------------------------ */
@@ -1477,6 +1504,23 @@ power_pulse(uint8_t pulse, uint32_t rate)
 
 static bool pulsed;                     /* a WCN3990 was switched on: it is switched off again */
 
+/* A WCN3990 made to start anew: off, on, then the line's flow control as it is from there on (Linux opens its port again) */
+static bool
+wcn3990_start(void)
+{
+	bool off = power_pulse(PULSE_OFF, 2400), on;
+
+	pulsed = true;
+	on = power_pulse(PULSE_ON, BAUD_START);
+	if (!off || !on) {
+		say("bt: the byte that switches the controller %s did not go out\n", !off ? "off" : "on");
+		return false;
+	}
+	wr(SE(SE_UART_TX_TRANS_CFG), 0);
+	wr(SE(SE_UART_MANUAL_RFR), 0);
+	return true;
+}
+
 /* Back as things were found, as far as this driver changed them; the supplies stay on (the Wi-Fi's and FM's too) */
 static void
 power_down(void)
@@ -1600,16 +1644,9 @@ bt_thread(__unused void *argument, __unused wait_result_t result)
 	uart_loopback();
 	/* hci_qca.c's qca_regulator_init(): BT_EN low, then high, 50 ms each -- or the WCN3990's two bytes */
 	if (chip->wcn3990) {
-		bool off = power_pulse(PULSE_OFF, 2400), on;
-
-		pulsed = true;
-		on = power_pulse(PULSE_ON, BAUD_START);
-		if (!off || !on) {
-			say("bt: the byte that switches the controller %s did not go out\n", !off ? "off" : "on");
+		if (!wcn3990_start()) {
 			goto failed;
 		}
-		wr(SE(SE_UART_TX_TRANS_CFG), 0);        /* flow control from here on (Linux opens the port again) */
-		wr(SE(SE_UART_MANUAL_RFR), 0);
 	} else {
 		bt_sleep_ms(50);
 		gpio_set((unsigned)chip->bt_en, true);
@@ -1619,9 +1656,17 @@ bt_thread(__unused void *argument, __unused wait_result_t result)
 	uart_say("powered");
 	/* what the lines did while the controller came up (a break, a stray byte) out of the FIFO (Linux reopens the port) */
 	uart_restart_rx();
-	/* the version, with the CTS line as Linux has it; then without, should the controller not answer */
-	for (unsigned way = 0; way < 2 && !answered; way++) {
-		if (way == 1) {
+	/* the version, with the CTS line as Linux has it; then without, should the controller not answer (a WCN3990 started
+	 * anew before that: Linux tries it three times) */
+	for (unsigned way = chip->wcn3990 ? 0 : 1; way < 3 && !answered; way++) {
+		if (way == 1 && chip->wcn3990) {
+			say("bt: no answer: the controller switched off and on again\n");
+			if (!wcn3990_start()) {
+				goto failed;
+			}
+			uart_say("powered");
+			uart_restart_rx();
+		} else if (way == 2) {
 			say("bt: no answer with flow control: once more without it\n");
 			wr(SE(SE_UART_TX_TRANS_CFG), 2);
 			uart_restart_rx();
