@@ -37,9 +37,8 @@ Later the same day, on the phone, each seen in a run's log or a picture of its s
 
 | | |
 | --- | --- |
-| Works | touch, battery, the GPU (`a618=8`), the wallpaper gallery, dark and tinted icons (Calendar's too); Control Center's brightness slider and flashlight; Notes and its widget; Wi-Fi (`modem=1 wifi=1 ufs=2`, tried with `if_attach_nx=3`): Settings' list of networks, a WPA2 network joined from the small image's `fw/network`, Safari's pages over it |
+| Works | touch, battery, the GPU (`a618=8`), the wallpaper gallery, dark and tinted icons (Calendar's too); Control Center's brightness slider and flashlight; Notes and its widget; Wi-Fi (`modem=1 wifi=1 ufs=2`, tried with `if_attach_nx=3`): Settings' list of networks, a WPA2 network joined there with its passphrase typed, or from the small image's `fw/network`, Safari's pages over it |
 | Reaches the hardware without an error | sound (`adsp=1 adsp_after=15 sound=4`): the amplifier starts and stops with what iOS plays |
-| Not tried | joining a network from Settings, its passphrase typed there |
 | Not there | anything drawn with Metal (animated wallpapers); recovery from a GPU hang; Bluetooth; the camera |
 
 iOS 18's libsystem_kernel wants version 18 of Skywalk's channel layout, this kernel has 19: a kernel for it is built with
