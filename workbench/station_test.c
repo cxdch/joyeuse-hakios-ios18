@@ -440,7 +440,7 @@ goes_during_a_call(void)
 	CHECK(darwin_sta_busy(), "busy while it runs");
 	darwin_sta_attach(NULL);
 	CHECK(scan_returned, "the radio's going waited for the scan");
-	CHECK(!darwin_sta_busy() && !darwin_sta_powered(), "gone: neither busy nor on");
+	CHECK(!darwin_sta_busy(), "gone: not busy");
 	darwin_sta_attach(&radio);
 	state_takes_ms = 300;
 	pthread_create(&reader, NULL, read_state, &state);
@@ -450,13 +450,15 @@ goes_during_a_call(void)
 	pthread_join(reader, NULL);
 }
 
-/* the radio's address, once there is a radio */
+/* the radio's address, once there is a radio; until then its power is what Darwin last asked for, on if nothing */
 static void
 address(void)
 {
 	uint8_t mac[6] = { 0 };
 
-	CHECK(!darwin_sta_address(mac) && !darwin_sta_powered(), "no radio: no address");
+	CHECK(!darwin_sta_address(mac) && darwin_sta_powered(), "no radio: no address, and wanted on");
+	CHECK(darwin_sta_ask_power(false) == 0 && !darwin_sta_powered(), "off, asked for");
+	CHECK(darwin_sta_ask_power(true) == 0 && darwin_sta_powered(), "and on again");
 	darwin_sta_attach(&radio);
 	CHECK(darwin_sta_address(mac) && mac[0] == 2 && mac[5] == 1, "the radio's: %02x..%02x", mac[0], mac[5]);
 }
