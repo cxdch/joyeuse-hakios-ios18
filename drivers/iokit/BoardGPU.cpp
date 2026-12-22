@@ -180,7 +180,8 @@ struct darwin_host {
 
 struct darwin_surface {
 	uint32_t surface;                       /* the IOSurface's ID */
-	uint32_t handle;                        /* kDarwinDescribe: no buffer is wanted; else, back: the buffer, */
+	uint32_t handle;                        /* kDarwinDescribe: no buffer is wanted (back: 1 for a surface around its maker's
+	                                         * own memory, 0 for the kernel's); else, back: the buffer, */
 	uint64_t size;                          /* how big it is, */
 	uint32_t offset, rowBytes;              /* where the pixels start in it and how long a row of them is, */
 	uint32_t width, height, pixelFormat, planes;    /* and what they are */
@@ -1830,7 +1831,7 @@ DarwinGPUUserClient::clientSurfaceBuffer(MiniIOSurface * s, struct darwin_surfac
 	request->pixelFormat = s->info.pixelFormat;
 	request->planes = s->info.planeCount;
 	if (request->handle == kDarwinDescribe) {
-		request->handle = 0;
+		request->handle = 1;            /* (its maker's own memory: what the GPU draws there may be drawn into a copy) */
 		MiniIOSurfaceDrop(s);
 		return kIOReturnSuccess;
 	}
