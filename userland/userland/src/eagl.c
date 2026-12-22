@@ -1815,17 +1815,41 @@ number_text(const float *values, size_t from, size_t count)
 }
 
 static void *ca_context;                /* CoreAnimation's GLContext */
-static GLfloat function_values[90][20];
-static uint8_t function_given[90];
+static GLfloat function_values[DARWIN_CA_COUNT][20];
+static uint8_t function_given[DARWIN_CA_COUNT];
+static const uint8_t *function_numbers_of;      /* the running CoreAnimation's numbers into ours; NULL: they are ours (16.5) */
+
+void
+darwin_gl_function_numbers(const uint8_t numbers[256])
+{
+	function_numbers_of = numbers;
+}
+
+static unsigned
+function_number(unsigned function)
+{
+	if (function_numbers_of != NULL && function < 256) {
+		return function_numbers_of[function];
+	}
+	return function < 90 ? function : DARWIN_CA_COUNT;
+}
+
+/* The function the draw in progress is made with (only while CoreAnimation draws: see clear_now()); DARWIN_CA_COUNT: not known yet. */
+static unsigned
+function_now(void)
+{
+	return ca_context != NULL ? function_number(*(*(uint8_t **)((char *)ca_context + 0x10) + 0x10)) : DARWIN_CA_COUNT;
+}
 
 /* From inject.c, at every GLContext::function_uniform(): the numbers a function is given, which no shader of CoreAnimation's takes. */
 void
 darwin_gl_function_values(void *context, unsigned function, unsigned index, size_t components, size_t count, const float *values)
 {
-	static uint8_t said[90];
+	static uint8_t said[DARWIN_CA_COUNT];
 
 	ca_context = context;
-	if (function >= 90 || index != 0 || components * count > 20) {
+	function = function_number(function);
+	if (function >= DARWIN_CA_COUNT || index != 0 || components * count > 20) {
 		return;
 	}
 	/* (boot-arg glnumbers=1: every set of numbers a function is given that is not the one before,
@@ -2149,8 +2173,8 @@ vblur_level(struct eagl *e, int from)
 static bool
 reads_what_it_writes(struct eagl *e)
 {
-	return e->program == 0 && e->colour != 0 && e->colour == e->bound[0] && ca_context != NULL &&
-	       *(*(uint8_t **)((char *)ca_context + 0x10) + 0x10) == FUNCTION_VARIABLE_DOWNSAMPLE;
+	return e->program == 0 && e->colour != 0 && e->colour == e->bound[0] &&
+	       function_now() == FUNCTION_VARIABLE_DOWNSAMPLE;
 }
 
 static void
@@ -2229,29 +2253,30 @@ static struct census {
 	unsigned draws[CENSUS_KINDS], lately[CENSUS_KINDS];
 	unsigned refused, refused_lately;
 	uint8_t said;                   /* a bit for each kind met */
-} census[90];
+} census[DARWIN_CA_COUNT];
 static uint64_t census_told;
 
 static const char *
 census_name(unsigned function)
 {
-	static const char names[] = DARWIN_CA_FUNCTIONS;
+	static const char names[] = DARWIN_CA_FUNCTIONS DARWIN_CA_FUNCTIONS_18;
 	static char name[4];
 
-	memcpy(name, function < 90 ? names + 4 * function : "?  ", 3);
+	memcpy(name, function < DARWIN_CA_COUNT ? names + 4 * function : "?  ", 3);
 	return name;
 }
 
 /* From inject.c: CoreAnimation asked whether the function it is about to use exists, and was told no. */
-static uint16_t frame_refused[90], frame_noprog[90][CENSUS_KINDS];     /* (glframes=1) this frame's, by function */
+static uint16_t frame_refused[DARWIN_CA_COUNT], frame_noprog[DARWIN_CA_COUNT][CENSUS_KINDS];     /* (glframes=1) this frame's, by function */
 
 void
 darwin_gl_function_refused(unsigned function)
 {
-	if (frame_lines && function < 90) {
+	function = function_number(function);
+	if (frame_lines && function < DARWIN_CA_COUNT) {
 		frame_refused[function]++;
 	}
-	if (census_on && function < 90) {
+	if (census_on && function < DARWIN_CA_COUNT) {
 		census[function].refused++;
 		census[function].refused_lately++;
 	}
@@ -2265,10 +2290,10 @@ census_draw(struct eagl *e, unsigned function, unsigned kind)
 	float low[2] = { 0, 0 }, high[2] = { 0, 0 };
 	size_t used = 0;
 
-	if (frame_lines && function < 90) {
+	if (frame_lines && function < DARWIN_CA_COUNT) {
 		frame_noprog[function][kind]++;
 	}
-	if (!census_on || function >= 90) {
+	if (!census_on || function >= DARWIN_CA_COUNT) {
 		return;
 	}
 	census[function].draws[kind]++;
@@ -2327,7 +2352,7 @@ frame_functions(struct eagl *e)
 	char text[600] = "";
 	size_t used = 0;
 
-	for (unsigned f = 0; f < 90 && used < sizeof(text) - 40; f++) {
+	for (unsigned f = 0; f < DARWIN_CA_COUNT && used < sizeof(text) - 40; f++) {
 		if (frame_refused[f] != 0) {
 			used += (size_t)snprintf(text + used, sizeof(text) - used, " refused %u %s x%u;", f, census_name(f), frame_refused[f]);
 		}
@@ -2362,7 +2387,7 @@ census_report(void)
 		return;
 	}
 	census_told = now;
-	for (unsigned f = 0; f < 90; f++) {
+	for (unsigned f = 0; f < DARWIN_CA_COUNT; f++) {
 		struct census *c = &census[f];
 		unsigned drawn = 0, drawn_lately = 0;
 
@@ -2709,8 +2734,8 @@ static int
 group_draw_begin(struct eagl *e, GLint enabled[4])
 {
 	static const GLfloat identity[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
-	static uint8_t said[90];
-	unsigned function = ca_context != NULL ? *(*(uint8_t **)((char *)ca_context + 0x10) + 0x10) : 90;
+	static uint8_t said[DARWIN_CA_COUNT];
+	unsigned function = function_now();
 	struct group_texture *into = group_of(e, e->colour), *from = NULL;
 	const GLfloat *colours = NULL;
 	GLfloat matrix[16], texmat[4] = { 1, 1, 0, 0 };
@@ -2739,7 +2764,7 @@ group_draw_begin(struct eagl *e, GLint enabled[4])
 		/* a group that holds a vibrant layer laid over something */
 		bool laid = function == 1 || function == 3;    /* ("img", "cim": the picture as it is, by the colour) */
 
-		if (function < 90 && !said[function]) {
+		if (function < DARWIN_CA_COUNT && !said[function]) {
 			said[function] = 1;
 			say("darwin-gl: a group that holds a vibrant layer is drawn with CoreAnimation's function %u (\"%s\"): %s\n",
 			    function, census_name(function), laid ? "the layer over what is behind it" : "made what it would have been");
@@ -2833,8 +2858,8 @@ static bool
 plain_draw_begin(struct eagl *e, GLint enabled[4])
 {
 	static const GLfloat identity[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
-	static uint8_t said[90];
-	unsigned function = ca_context != NULL ? *(*(uint8_t **)((char *)ca_context + 0x10) + 0x10) : 90;      /* (90: not known yet) */
+	static uint8_t said[DARWIN_CA_COUNT];
+	unsigned function = function_now();
 	GLint rows = 0;
 	GLuint program;
 
@@ -2875,7 +2900,7 @@ plain_draw_begin(struct eagl *e, GLint enabled[4])
 		census_draw(e, function, CENSUS_NOT_DRAWN);
 		return false;
 	}
-	if (function < 90 && !said[function]) {
+	if (function < DARWIN_CA_COUNT && !said[function]) {
 		said[function] = 1;
 		say("darwin-gl: a draw with no program is CoreAnimation's function %u (\"%s\")\n", function, census_name(function));
 	}
@@ -2883,7 +2908,7 @@ plain_draw_begin(struct eagl *e, GLint enabled[4])
 		trace_function_met = 1;
 	}
 	e->blended = 0;
-	if (e->bound[0] != 0 && plain_draws != 3 && function < 90 && ((function == FUNCTION_VIBRANT_MATRIX && fetch_offered) ||
+	if (e->bound[0] != 0 && plain_draws != 3 && function < DARWIN_CA_COUNT && ((function == FUNCTION_VIBRANT_MATRIX && fetch_offered) ||
 	    function == FUNCTION_MATRIX_PREMULTIPLIED) && function_given[function] == 20) {
 		bool vibrant = function == FUNCTION_VIBRANT_MATRIX;
 

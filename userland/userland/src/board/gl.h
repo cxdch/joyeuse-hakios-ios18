@@ -30,4 +30,16 @@ int darwin_gl_surface_texture(struct darwin_gl *gl, uint32_t surface);
 	"srl ega sdr alt p3c edr hrm lut ovr ovl lub aup alm stl pc0 pc1 prc psl ps0 ps1 psm psr pcr pbl peo bib asg a75 " \
 	"a50 atc ipc apl 3dl cst "
 
+/*
+ * Those are 16.5's, and their numbers are 16.5's. 18.7.8 has 106 functions, with new ones among the old, so
+ * that nearly every number is another (its table of names: 0x1e7311c58, unslid; src/ca18_hook.c). Here a function
+ * is called by its 16.5 number on every version; the ones that are 18.7.8's own come after those.
+ */
+#define DARWIN_CA_FUNCTIONS_18 \
+	"pnc c3s cab rbw rim srm bri brj bro rio egm ast edc ced s2l l2s sta irb "
+#define DARWIN_CA_COUNT (90 + 18)
+
+/* The number here of each function of the running CoreAnimation by its own number (DARWIN_CA_COUNT: not known); 16.5's without this. */
+void darwin_gl_function_numbers(const uint8_t numbers[256]);
+
 #endif
