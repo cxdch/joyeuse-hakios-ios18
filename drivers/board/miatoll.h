@@ -26,6 +26,7 @@ void miatoll_haptic_init(void);         /* aw8624=N: the vibration motor: miatol
 void miatoll_haptic_quiesce(void);
 void miatoll_torch_init(void);          /* torch=N: the PM6150L's flash LED: miatoll_torch.c */
 void miatoll_torch_quiesce(void);
+void miatoll_a618_init(void);           /* a618=N: the Adreno 618, brought up step by step: adreno618.c */
 void miatoll_wled_init(void);           /* backlight=N: the PM6150L's WLED, backlight.c's backend "wled": miatoll_wled.c */
 bool miatoll_wled_set(uint32_t permille, bool on);
 

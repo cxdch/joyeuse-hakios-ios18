@@ -124,6 +124,9 @@ darwin_drivers_init(void)
 	if (CONFIG_ADRENO_A6XX) {
 		darwin_adreno_init();  /* boot-arg adreno=N: the GPU */
 	}
+	if (darwin_is_miatoll()) {
+		miatoll_a618_init();  /* boot-arg a618=N: the GPU of this phone, an Adreno 618 */
+	}
 	if (CONFIG_BACKLIGHT) {
 		darwin_backlight_init();  /* boot-arg backlight=N: the panel's light, hw.backlight.* */
 	}
