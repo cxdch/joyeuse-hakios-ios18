@@ -162,6 +162,13 @@ from_kernel(CFTypeRef key)
 		}
 		return CFRetain(value ? kCFBooleanTrue : kCFBooleanFalse);
 	}
+	/*
+	 * Whether the brightness can be set at all: iOS 18's SpringBoard and Control Center ask, and take no answer (there is
+	 * no display of Apple's for CoreBrightness to say it of) for no: the slider is grey and does not move.
+	 */
+	if (key_is(key, CFSTR("CBBrightnessControlAvailable"))) {
+		return CFRetain(kCFBooleanTrue);
+	}
 	return NULL;
 }
 
