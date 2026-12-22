@@ -10,23 +10,25 @@
  *   touch_probe=1  neither: which chip is there at all, for a screen that is not Xiaomi's (touch_probe() below)
  *   touch_script=STEP,STEP,...  ... and what it answers to these, in order: rAA:N reads N bytes at register AA in an FTS
  *              frame, wHEX writes (the first byte the register), xHEX:N sends bytes as they are and reads N more, dMS waits,
- *              p says the interrupt line, l loads fw/ft8756.bin, tS looks for reports for S seconds
+ *              p says the interrupt line, R pulses the reset line, l loads fw/ft8756.bin, tS looks for reports for S seconds
  *
  * Shared, from Xiaomi's kernel for this phone (MiCode Xiaomi_Kernel_OpenSource, branch curtana-q-oss) and its
  * device tree (/soc/spi@a94000/touchscreen, compatible "focaltech,fts" "novatek,NVT-ts-spi"):
  *   power    none of ours: the chip is the panel's, powered with the display, which the UEFI has lit
  *   pins     SPI on TLMM GPIO 53 (MISO), 54 (MOSI), 55 (CLK), 56 (CS) -- the west tile -- driven by hand
  *            (mode 0, about 1 MHz against the 8 MHz its device tree allows: spi_transfer()); the interrupt line on
- *            GPIO 9 (north tile). Reset (GPIO 8) is never touched: the panel would go dark with it (Xiaomi's
- *            Novatek driver leaves it alone too, NVT_TOUCH_SUPPORT_HW_RST 0)
+ *            GPIO 9 (north tile). Reset (GPIO 8, north) is the touch part's alone -- the panel's is a pin of the
+ *            PMIC -- and is pulsed for the FocalTech only (Xiaomi's Novatek driver leaves it alone,
+ *            NVT_TOUCH_SUPPORT_HW_RST 0)
  * Nothing here takes an interrupt: a thread looks at the interrupt line every few milliseconds, which it
- * only reads; nothing else of the chip's or the panel's is written but the four SPI pins' configuration.
+ * only reads.
  *
  * FocalTech FT8756 (drivers/input/touchscreen/ft8756_spi):
  *   firmware the FT8756 keeps none: after power-up it waits in its boot ROM (chip ID reads ef ef, boot ID
  *            87 56, register 0xd0 = 1) for the host to load it -- Xiaomi's fts_fw_recovery(): code into
- *            PRAM and constants into DRAM, each checked with the ROM's ECC, then started (0x08), with no
- *            reset. The image is Xiaomi's fw_huaxing_v0e (tools/mk-fw-touch-miatoll.sh), fw/ft8756.bin
+ *            PRAM and constants into DRAM, each checked with the ROM's ECC, then started (0x08). Before it
+ *            the chip is reset by its line and woken with 0x55, as fts_enter_into_boot() does: left by an
+ *            earlier system without that, it only repeats its last answers. The image is Xiaomi's fw_huaxing_v0e (tools/mk-fw-touch-miatoll.sh), fw/ft8756.bin
  *            in the small image
  *   frames   FTS SPI framing (focaltech_spi.c): address, 0x00 to write or 0xa0 to read with CRC, length,
  *            three dummy bytes, data; a read ends in a CRC-16/Kermit of the data; rx[3] bits 7 and 5 say
@@ -83,9 +85,10 @@ sleep_ms(uint32_t ms)
 #define PIN_MOSI                54
 #define PIN_CLK                 55
 #define PIN_CS                  56
+#define PIN_RESET               8       /* north; low = the touch part held in reset */
 #define PIN_INT                 9       /* north; low = the chip has a report */
 
-static vm_offset_t spi_pins, int_pin;   /* GPIO 53's registers (54-56 follow), GPIO 9's */
+static vm_offset_t spi_pins, int_pin, reset_pin;   /* GPIO 53's registers (54-56 follow), GPIO 9's, GPIO 8's */
 
 #define PIN_REGS(pin)           (spi_pins + 0x1000UL * ((pin) - PIN_MISO))
 
@@ -393,27 +396,59 @@ fw_write_checked(const char *what, uint32_t base, const uint8_t *data, uint32_t 
 	return true;
 }
 
+/* fts_reset_proc(): low for a millisecond, then high */
+static void
+fts_reset(void)
+{
+	wr(reset_pin + 4, 2);           /* the level first: high, as it stands */
+	pin_configure(reset_pin, 2, true);
+	wr(reset_pin + 4, 0);
+	sleep_ms(2);
+	wr(reset_pin + 4, 2);
+}
+
+/* fts_enter_into_boot(): reset, 0x55, and the boot ROM says its ID */
+static bool
+fts_enter_boot(void)
+{
+	uint8_t id[2] = { 0, 0 }, wake = 0x55;
+
+	for (int attempt = 0; attempt < 10; attempt++) {
+		fts_reset();
+		sleep_ms(8);            /* delay_init */
+		for (int i = 0; i < 3; i++) {
+			if (!fts_write(&wake, 1)) {
+				continue;
+			}
+			sleep_ms(8);
+			if (fts_read(0x90, id, 2) && id[0] == 0x87 && id[1] == 0x56) {
+				return true;
+			}
+		}
+	}
+	printf("ft8756: no boot ROM after a reset (boot ID %02x %02x)\n", id[0], id[1]);
+	return false;
+}
+
 static bool
 fw_load(void)
 {
 	uint64_t size = 0;
 	const uint8_t *fw = darwin_image_file("fw", "ft8756.bin", &size, NULL);
-	uint8_t id[2] = { 0, 0 }, state = 0, start = 0x08;
+	uint8_t start = 0x08;
 	uint32_t code, constants;
 
 	if (fw == NULL) {
 		printf("ft8756: no fw/ft8756.bin in the small image (tools/mk-fw-touch-miatoll.sh, then userland/build.sh)\n");
 		return false;
 	}
-	/* fts_fw_recovery(): the boot ROM's ID, and its state register saying it waits for a download */
-	if (!fts_read(0x90, id, 2) || !fts_read(0xd0, &state, 1) || id[0] != 0x87 || id[1] != 0x56 || state != 1) {
-		printf("ft8756: not the boot ROM waiting for firmware (boot ID %02x %02x, state %02x)\n", id[0], id[1], state);
-		return false;
-	}
 	code = (uint32_t)fw_length_at(fw, FW_APP_INFO) * 2;             /* half_length */
 	constants = (uint32_t)fw_length_at(fw, FW_APP_INFO + 8) * 2;     /* drwr_support */
 	if (size < 0x120 || code == 0 || code + constants > size) {
 		printf("ft8756: fw/ft8756.bin (%llu bytes) is not a firmware image for it\n", size);
+		return false;
+	}
+	if (!fts_enter_boot()) {
 		return false;
 	}
 	printf("ft8756: loading the firmware: %u bytes of code, %u of constants\n", code, constants);
@@ -429,35 +464,25 @@ fw_load(void)
 	return true;
 }
 
-/* the firmware running: the chip ID 87 56; in the boot ROM it reads ef ef, and then it is loaded */
+/* always loaded anew: what an earlier system left in the chip does not answer reliably (Xiaomi's driver does so too) */
 static bool
 chip_ready(void)
 {
-	uint8_t high = 0, low = 0;
+	uint8_t high = 0, low = 0, version = 0;
 
-	if (!fts_chip_id(&high, &low)) {
-		printf("ft8756: no answer on SPI (GPIO %u-%u)\n", PIN_MISO, PIN_CS);
-		return false;
-	}
-	if (high == 0x87 && low == 0x56) {
-		return true;
-	}
-	if (high != 0xef || low != 0xef) {
-		printf("ft8756: chip ID %02x %02x, neither the FT8756 (87 56) nor its boot ROM (ef ef)\n", high, low);
-		return false;
-	}
 	for (int attempt = 0; attempt < 3; attempt++) {
 		if (!fw_load()) {
 			continue;
 		}
 		for (int i = 0; i < 40; i++) {
 			if (fts_chip_id(&high, &low) && high == 0x87 && low == 0x56) {
-				printf("ft8756: the firmware runs\n");
+				(void)fts_read(0xa6, &version, 1);
+				printf("ft8756: the firmware runs, version %02x\n", version);
 				return true;
 			}
 			sleep_ms(25);
 		}
-		printf("ft8756: loaded, but the chip ID is still %02x %02x\n", high, low);
+		printf("ft8756: loaded, but the chip ID is %02x %02x\n", high, low);
 	}
 	return false;
 }
@@ -1146,6 +1171,10 @@ touch_script(const char *script)
 		case 'p':
 			printf("touch probe: interrupt line reads %u\n", rd(int_pin + 4) & 1);
 			break;
+		case 'R':
+			fts_reset();
+			printf("touch probe: reset\n");
+			break;
 		case 'l':
 			printf("touch probe: firmware %s\n", fw_load() ? "loaded" : "not loaded");
 			break;
@@ -1207,7 +1236,8 @@ miatoll_touch_init(void)
 	}
 	spi_pins = ml_io_map(TLMM_WEST_PHYS + 0x1000UL * PIN_MISO, 0x1000UL * (PIN_CS - PIN_MISO + 1));
 	int_pin = ml_io_map(TLMM_NORTH_PHYS + 0x1000UL * PIN_INT, 0x1000UL);
-	if (spi_pins == 0 || int_pin == 0) {
+	reset_pin = ml_io_map(TLMM_NORTH_PHYS + 0x1000UL * PIN_RESET, 0x1000UL);
+	if (spi_pins == 0 || int_pin == 0 || reset_pin == 0) {
 		printf("miatoll touch: cannot map the pins\n");
 		return;
 	}
