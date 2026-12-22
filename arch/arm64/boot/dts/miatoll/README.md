@@ -13,3 +13,15 @@ device tree are from it.
 The storage is never written: `board.dts` names no `storage { }`. The payload is at `0xB0000000` in this phone's UEFI, so
 the loader is built with `LOADER_CFLAGS="-DPAYLOAD_BASE=0xB0000000ULL" arch/arm64/boot/build.sh`, as
 `.github/workflows/miatoll.yml` does.
+
+## iOS 18
+
+Seen in QEMU (Cortex-A76, which has no pointer authentication either) on 22 December 2026, with this kernel and the restore
+ramdisk of iOS 18.7.8 (22H352, iPhone XR), made into a root by `darwin/tools/ramdisk-root.py`:
+
+- its dyld and libSystem run its programs: `/bin/expr 6 * 7` says 42;
+- its launchd, as the first process, goes through its boot tasks and starts services. The ramdisk's `driverkitd` then
+  ends the run ("environment where driverkitd is unavailable"): this kernel has no DriverKit.
+
+Not tried: the full system (SpringBoard), which needs the 7 GB system image, and libraries of `darwin/userland` made for
+22H352 (they know 26.x and 27.x). QEMU's board is not this phone's: nothing of miatoll's hardware is shown by this.

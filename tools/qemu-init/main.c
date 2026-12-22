@@ -3,6 +3,7 @@
 
 /* bsd/kern/syscalls.master */
 #define O_RDWR                  2
+#define SYS_dup2                90
 #define O_NOCTTY                0x20000
 
 /* a sysctl by its name: a string, or a number of 4 or 8 bytes; 0 when the kernel has no such name */
@@ -465,6 +466,12 @@ start_with_stack(long *stack)
 
 	if (fd >= 0) {
 		console = (int)fd;
+		/* (what it runs writes to 1 and 2: without them a program's output, and dyld's complaint, go nowhere) */
+		for (long other = 1; other <= 2; other++) {
+			if (other != fd) {
+				syscall6(SYS_dup2, fd, other, 0, 0, 0, 0);
+			}
+		}
 	}
 	/* not the first process, with words: one command (run /sbin/launchd uptime), then the end */
 	if (syscall6(SYS_getpid, 0, 0, 0, 0, 0, 0) != 1 && argc > 1) {

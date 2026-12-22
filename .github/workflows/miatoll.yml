@@ -47,7 +47,11 @@ jobs:
       - uses: actions/upload-artifact@v5
         with: { name: kernel, path: out/ }
       - name: The kernel in QEMU, to its own shell
-        run: workbench/qemu_boot_test.sh out/mach.development.bcm2837
+        run: |
+          # (the test leaves itself out, and passes, where a tool is missing: here that is a failure)
+          set -o pipefail
+          XNU_CLANG_DIR=/usr/lib/llvm-20/bin workbench/qemu_boot_test.sh out/mach.development.bcm2837 2>&1 | tee qemu-boot.log
+          ! grep -q 'left out' qemu-boot.log
       - uses: actions/upload-artifact@v5
         if: always()
         with: { name: kernel-logs, path: '*.log', if-no-files-found: ignore }
