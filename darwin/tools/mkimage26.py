@@ -671,7 +671,7 @@ def modem_firmware():
     MODEM_FW=DIR: the phone's modem firmware as /fw of the image, where the modem driver (boot-arg modem=1,
     drivers/board/mpss.c) reads it: DIR/image is the phone's /vendor/firmware_mnt/image (with
     /vendor/firmware's yupik_ipa_fws.* put in it), served to the modem over TFTP as /fw/image, and the modem's own
-    image, modem.mdt and its segments, is /fw/modem.* as well (85 MB: too much for the small image). The phone's
+    image, modem.mdt and its segments, is /fw/modem.* (85 MB: too much for the small image). The phone's
     own files (firmware/BOARD/, never published).
     """
     src = os.environ.get('MODEM_FW')
@@ -684,7 +684,7 @@ def modem_firmware():
     shutil.copytree(image, os.path.join(dst, 'image'))
     for name in sorted(os.listdir(image)):
         if name.startswith('modem.'):
-            shutil.copy2(os.path.join(image, name), os.path.join(dst, name))
+            os.replace(os.path.join(dst, 'image', name), os.path.join(dst, name))    # (moved, not twice in the image: nobody asks TFTP for it)
     size = sum(os.path.getsize(os.path.join(d, f)) for d, _, fs in os.walk(dst) for f in fs)
     print(f'mkimage26: the modem\'s firmware as /fw ({size / 1e6:.0f} MB)')
 

@@ -26,7 +26,7 @@ The whole root is 7.9 GB and the kernel on the phone has about 4 GB of RAM for e
     (userland/build.sh moves the extracted files);
   - machine-learning models, other languages' localizations, media and GPU shader libraries
     are left out, and so are a few very big daemons that have nothing to do with the display;
-  - /Library (the wallpapers, regional tables) without its sounds;
+  - /Library (the wallpapers, regional tables, ringtones) without the sound plug-ins' own models;
   - of pictures, what the user interface itself is drawn with: small images, asset catalogs of
     moderate size; the fonts, the two biggest (colour emoji and Chinese) made smaller by unpack.sh;
   - the empty LANGUAGE.lproj directories of the bundles whose strings are in one .loctable file
@@ -102,7 +102,10 @@ BIG_PROGRAM = 10 << 20           # daemons bigger than this (locationd, lskdd, .
 # manager_createAirPlayHALDriver opens /System/Library/Audio/Plug-Ins/HAL/AirPlayHalogen.driver), and without it airplayd
 # crashed as it started, every 5 s -- its job was dropped then, and audiomxd asked launchd for its service in a loop
 # instead: a core and a half of the two kept busy for nothing, the phone at 85 C (logs of 25.11).
-AUDIO = ('Library/Audio/Plug-Ins/', 'Library/Audio/Tunings/',
+# And the tones: the ringtones (38 MB; Settings lists their names from ToneLibrary and plays nothing where the file is
+# missing) and the messages'.
+AUDIO = ('Library/Audio/Plug-Ins/', 'Library/Audio/Tunings/', 'Library/Ringtones/',
+         'System/Library/PrivateFrameworks/ToneLibrary.framework/AlertTones/',
          'System/Library/Audio/UISounds/', 'System/Library/Audio/Plug-Ins/HAL/AirPlayHalogen.driver/')
 SKIP_AUDIO = ('System/Library/Audio/UISounds/nano/',)
 KEEP_LANG = ('en', 'Base', 'English', 'en_US', 'en_GB')
