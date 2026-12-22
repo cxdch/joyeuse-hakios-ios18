@@ -868,7 +868,11 @@ gpu_smmu_probe(void)
 			    s2cr, (s2cr >> 16) & 3, s2cr & 0xff);
 		}
 	}
-	for (unsigned i = 0; i < ncb; i++) {
+	/*
+	 * Contexts 0 and 1 only, the two used here: a read of the third is never answered on this phone, and stops the whole
+	 * SoC (found by timing the watchdog's restart). It is most likely the secure world's.
+	 */
+	for (unsigned i = 0; i < ncb && i < 2; i++) {
 		next("read the SMMU's context %u", i);
 		uint32_t cb = cb_base + i * page;
 		if (cb + page > SMMU_SIZE || page + SMMU_CBAR(i) >= cb_base) {
