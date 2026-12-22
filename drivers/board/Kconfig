@@ -352,6 +352,18 @@ config APFS_CHECK
 
 endmenu
 
+menu "User space"
+
+config USER_SPACE_IOS18
+	bool "The channel layout of iOS 18"
+	default n
+	help
+	  Skywalk's channels in version 18, which is what iOS 18 maps, instead of this kernel's 19: a program that opens one
+	  is ended otherwise ("Schema region version mismatch"). For a kernel that runs iOS 18 and nothing newer
+	  (bsd/skywalk/channel/os_channel_private.h).
+
+endmenu
+
 menu "Debugging"
 
 config PROFILER

@@ -1,6 +1,6 @@
 # What the patches change in Apple's files
 
-Everything Darwin *adds* is in `kernel/overlay/`. These seven patches are the changes to files Apple
+Everything Darwin *adds* is in `kernel/overlay/`. These eight patches are the changes to files Apple
 ships, grouped by subsystem. `series` assigns every file to one patch; `kernel/export.sh` regenerates
 the patches from an assembled tree, so they are never edited by hand. The reason for each change is in
 a comment beside it in the code. This page is the map.
@@ -85,3 +85,8 @@ a comment beside it in the code. This page is the map.
   "apfs" to fileproviderd, for "On My iPhone" (`var_apfs=`, fs/ramfs/ramfs.c).
 - Diagnostics: `trace_open=NAME,...` and `trace_attr=NAME` log the paths and attributes a process asks
   for.
+
+## 0008-net: Skywalk's channels
+
+- With `CONFIG_USER_SPACE_IOS18` (`arch/arm64/configs/kconfig/ios18.config`) a channel's schema has version 18's
+  layout, which iOS 18's libsystem_kernel wants; it ends the program on any other.
