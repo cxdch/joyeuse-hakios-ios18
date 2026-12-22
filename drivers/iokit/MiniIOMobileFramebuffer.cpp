@@ -82,6 +82,7 @@ enum {
 #define SWAP_LAYERS_CLEARED     0x108
 #define SWAP26_SIZE             0x588                   /* Darwin 26's request ... */
 #define SWAP26_SHIFT            0x48                    /* ... with these fields that much further on */
+#define SWAP18_SIZE             0x514                   /* iOS 18's: the fields where Darwin 26 has them, no mask of the layers set */
 #define SWAP_LAYERS             4
 
 #define kFBNotifyVSync          5
@@ -3204,7 +3205,7 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
 			IOLog("MiniIOMobileFramebuffer: swap request of %u bytes, expected %u\n", args->structureInputSize, SWAP_SIZE);
 			return kIOReturnBadArgument;
 		}
-		if (args->structureInputSize >= SWAP26_SIZE) {
+		if (args->structureInputSize >= SWAP18_SIZE) {
 			/*
 			 * Darwin 26's request (0x588 bytes) is Darwin 16.5's with 0x48 bytes more ahead of the swap's own
 			 * fields: the ID, the layers' surfaces, source rectangles, flags, destination rectangles and the
@@ -3214,6 +3215,26 @@ IOMobileFramebufferUserClient::method(uint32_t selector, IOExternalMethodArgumen
 			uint8_t old[SWAP_SIZE];
 
 			memcpy(old, (const uint8_t *) args->structureInput + SWAP26_SHIFT, SWAP_SIZE);
+			if (args->structureInputSize < SWAP26_SIZE) {
+				/*
+				 * iOS 18's (0x514 bytes; its layout as the Bergamota project read it from 22H352's
+				 * IOMobileFramebufferSwapSetLayer): a layer is in the swap when it has a surface. Without this
+				 * every swap would look empty, and the screen stay black.
+				 */
+				uint32_t set = 0;
+
+				for (uint32_t layer = 0; layer < SWAP_LAYERS; layer++) {
+					uint32_t surface;
+
+					memcpy(&surface, old + SWAP_SURFACE(layer), sizeof(surface));
+					set |= surface != 0 ? 1u << layer : 0;
+				}
+				memcpy(old + SWAP_LAYERS_SET, &set, sizeof(set));
+				/* (and one without is off, not left as it was; a request with none at all changes nothing) */
+				uint32_t cleared = set != 0 ? ((1u << SWAP_LAYERS) - 1) & ~set : 0;
+
+				memcpy(old + SWAP_LAYERS_CLEARED, &cleared, sizeof(cleared));
+			}
 			fOwner->present(old);
 			return kIOReturnSuccess;
 		}
