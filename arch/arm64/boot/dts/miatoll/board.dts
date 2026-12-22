@@ -2,7 +2,7 @@
 
 // Xiaomi Redmi Note 9S / 9 Pro / 9 Pro Max / Note 10 Lite, POCO M2 Pro (miatoll). Started by tools/boards.py new from
 // the phone's own tree; what it could not know, or took from the wrong node, is from the iOS 16.5 port that runs on the
-// phone (branch hakios of this fork and hakios-sm7125). NOT YET STARTED ON A PHONE with this kernel.
+// phone (branch hakios of this fork and hakios-sm7125). Started on a Redmi Note 9 Pro: README.md.
 / {
 	name = "miatoll";                       // what the loader puts in /chosen/darwin-board
 	description = "Xiaomi Redmi Note 9S";
@@ -51,7 +51,7 @@
 	};
 
 	boot {
-		fastboot-product = "curtana";   // the Note 9S; the others say joyeuse, excalibur or gram
+		fastboot-product = "joyeuse";   // the Note 9 Pro this is tried on; the Note 9S says curtana, the others excalibur, gram
 		cpus = <8>;
 		bootargs = "cpufreq=1", "buttons=1", "gpu=0", "wifi=0", "adsp=0", "haptic=0", "touchscreen=0", "launchd_unsecure_cache=1";
 	};

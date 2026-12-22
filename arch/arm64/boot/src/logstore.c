@@ -106,6 +106,11 @@ static void hc_take_back(const char *when);
 static void
 write_logs(const char *klog, uint64_t klog_len)
 {
+#ifdef LOADER_LOG_IN_RAM
+	/* built to leave the storage alone (LOADER_CFLAGS=-DLOADER_LOG_IN_RAM): the log is only what the host fetches over USB */
+	compose_logs(klog, klog_len);
+	return;
+#endif
 	efi_block_io *bio = find_log_partition();
 
 

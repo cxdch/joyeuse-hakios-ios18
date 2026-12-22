@@ -79,7 +79,7 @@ jobs:
       - name: Loader, its payload at 0xB0000000, and boot.img
         run: |
           export PATH=/usr/lib/llvm-18/bin:$PATH
-          LOADER_CFLAGS="-DPAYLOAD_BASE=0xB0000000ULL" arch/arm64/boot/build.sh
+          LOADER_CFLAGS="-DPAYLOAD_BASE=0xB0000000ULL -DLOADER_LOG_IN_RAM -Wno-unused-function" arch/arm64/boot/build.sh
           M=port/Mu-Silicium-3.6 F=firmware/miatoll/uefi; mkdir -p $F out
           rm -f $M/BootShim/BootShim.elf $M/BootShim/BootShim.bin
           make -C $M/BootShim REQUIRES_KERNEL_HEADER=1 FD_BASE=0x9FD00000 FD_SIZE=0x200000 \
