@@ -24,11 +24,14 @@
  *   open BUNDLE                  open the application with that bundle identifier (com.apple.Preferences), whatever
  *                                page its icon is on and wherever (SpringBoard's inject_sb.c: com.darwin.open);
  *                                with a colon in it, the address BUNDLE (prefs:root=General)
+ *   type TEXT                    letters and digits, on iOS's English keyboard as it stands there (see type_text())
+ *   typeline FILE N              the same with line N of FILE (a passphrase: neither it nor the places touched are said)
  *   clock                        how long short sleeps really take (a check of the kernel's timers)
  * Positions are fractions of the screen: 0 0 is the top left corner, 1 1 the bottom right.
  * Example, "swipe up from the bottom edge two minutes after boot":
  *   rwtouch wait 120 swipe 0.5 0.99 0.5 0.4 250
  */
+#define __STDC_WANT_LIB_EXT1__ 1         /* memset_s */
 #include <fcntl.h>
 #include <mach/mach_time.h>
 #include <notify.h>
@@ -189,6 +192,96 @@ zigzag(double x, double y0, double y1, int ms, int times, int step_ms)
 	post(DARWIN_TOUCH_UP, x, y0);
 }
 
+static void
+tap(double x, double y)
+{
+	post(DARWIN_TOUCH_DOWN, x, y);
+	usleep(60000);
+	post(DARWIN_TOUCH_UP, x, y);
+}
+
+/*
+ * TEXT on iOS's English (US) keyboard, upright, on a screen of 414 x 896 points (an iPhone XR's, what the system is
+ * told it runs on): letters and digits, from the letters' plane with shift off, as the keyboard comes up for a
+ * password; it is left on the letters' plane. The keyboard is anchored to the bottom of the screen, so that where its
+ * keys are does not depend on what is above. Returns how many characters were not typed, being neither.
+ */
+static unsigned
+type_text(const char *text)
+{
+	static const char *const rows[] = { "qwertyuiop", "asdfghjkl", "zxcvbnm" };
+	static const double row_y[] = { 625.0 / 896, 681.0 / 896, 737.0 / 896 }, key = 1.0 / 10;
+	static const double shift_x = 27.0 / 414, plane_x = 51.0 / 414, plane_y = 793.0 / 896;
+	const useconds_t between = 350000;
+	bool digits = false;
+	unsigned left_out = 0;
+
+	for (; *text != 0; text++) {
+		bool digit = *text >= '0' && *text <= '9', capital = *text >= 'A' && *text <= 'Z';
+		char wanted = capital ? (char)(*text - 'A' + 'a') : *text;
+		double x = 0, y = 0;
+
+		if (digit) {
+			x = (*text == '0' ? 9.5 : *text - '1' + 0.5) * key;
+			y = row_y[0];
+		}
+		for (unsigned r = 0; !digit && r < 3; r++) {
+			const char *at = strchr(rows[r], wanted);
+
+			if (at != NULL) {
+				x = ((double)(at - rows[r]) + (r == 0 ? 0.5 : r == 1 ? 1.0 : 2.0)) * key;
+				y = row_y[r];
+			}
+		}
+		if (y == 0) {
+			left_out++;
+			continue;
+		}
+		if (digit != digits) {
+			tap(plane_x, plane_y);
+			usleep(between);
+			digits = digit;
+		}
+		if (capital) {
+			tap(shift_x, row_y[2]);
+			usleep(between);
+		}
+		tap(x, y);
+		usleep(between);
+	}
+	if (digits) {
+		tap(plane_x, plane_y);
+		usleep(between);
+	}
+	return left_out;
+}
+
+/* Line N (from 1) of a file, typed. What it says is kept out of the log: only whether there was such a line. */
+static void
+type_line(const char *path, int n)
+{
+	char line[128];
+	FILE *file = fopen(path, "r");
+	bool there = false;
+
+	for (int i = 0; file != NULL && i < n; i++) {
+		there = fgets(line, sizeof(line), file) != NULL;
+	}
+	if (file != NULL) {
+		fclose(file);
+	}
+	if (there) {
+		unsigned left_out;
+
+		line[strcspn(line, "\r\n")] = 0;
+		left_out = type_text(line);
+		printf("rwtouch: line %d of %s: typed%s\n", n, path, left_out ? ", BUT FOR CHARACTERS THAT ARE NOT LETTERS OR DIGITS" : "");
+	} else {
+		printf("rwtouch: line %d of %s: NOT THERE\n", n, path);
+	}
+	memset_s(line, sizeof(line), 0, sizeof(line));
+}
+
 int
 main(int argc, char **argv)
 {
@@ -208,11 +301,13 @@ main(int argc, char **argv)
 			usleep((useconds_t)(atof(argv[i + 1]) * 1e6));
 			i += 1;
 		} else if (strcmp(step, "tap") == 0 && left >= 2) {
-			double x = atof(argv[i + 1]), y = atof(argv[i + 2]);
-
-			post(DARWIN_TOUCH_DOWN, x, y);
-			usleep(60000);
-			post(DARWIN_TOUCH_UP, x, y);
+			tap(atof(argv[i + 1]), atof(argv[i + 2]));
+			i += 2;
+		} else if (strcmp(step, "type") == 0 && left >= 1) {
+			type_text(argv[i + 1]);
+			i += 1;
+		} else if (strcmp(step, "typeline") == 0 && left >= 2) {
+			type_line(argv[i + 1], atoi(argv[i + 2]));
 			i += 2;
 		} else if (strcmp(step, "zigzag") == 0 && left >= 5) {
 			int step_ms = left >= 6 && atoi(argv[i + 6]) > 0 ? atoi(argv[i + 6]) : 8;
