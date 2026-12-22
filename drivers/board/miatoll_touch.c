@@ -8,6 +8,9 @@
  *   ft8756=1   the Huaxing panel: FocalTech FT8756
  *   nt36675=1  the Tianma panel:  Novatek NT36675
  *   touch_probe=1  neither: which chip is there at all, for a screen that is not Xiaomi's (touch_probe() below)
+ *   touch_script=STEP,STEP,...  ... and what it answers to these, in order: rAA:N reads N bytes at register AA in an FTS
+ *              frame, wHEX writes (the first byte the register), xHEX:N sends bytes as they are and reads N more, dMS waits,
+ *              p says the interrupt line, l loads fw/ft8756.bin, tS looks for reports for S seconds
  *
  * Shared, from Xiaomi's kernel for this phone (MiCode Xiaomi_Kernel_OpenSource, branch curtana-q-oss) and its
  * device tree (/soc/spi@a94000/touchscreen, compatible "focaltech,fts" "novatek,NVT-ts-spi"):
@@ -1068,10 +1071,119 @@ touch_probe(void)
 	printf("touch probe: done; interrupt line reads %u\n", rd(int_pin + 4) & 1);
 }
 
+/* the digits at *at as bytes, *at left behind them */
+static uint32_t
+script_hex(const char **at, uint8_t *bytes, uint32_t room)
+{
+	uint32_t n = 0;
+
+	for (;;) {
+		int digits[2];
+
+		for (int i = 0; i < 2; i++) {
+			char c = (*at)[i];
+
+			digits[i] = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
+			if (digits[i] < 0) {
+				return n;
+			}
+		}
+		if (n == room) {
+			return n;
+		}
+		bytes[n++] = (uint8_t)(digits[0] << 4 | digits[1]);
+		*at += 2;
+	}
+}
+
+static uint32_t
+script_number(const char **at)
+{
+	uint32_t value = 0;
+
+	while (**at >= '0' && **at <= '9') {
+		value = value * 10 + (uint32_t)(*(*at)++ - '0');
+	}
+	return value;
+}
+
+static void
+touch_script(const char *script)
+{
+	uint32_t reported = 0;
+
+	for (const char *at = script; *at != 0;) {
+		uint8_t bytes[16] = { 0 }, frame[16] = { 0 };
+		char what[48], kind = *at++;
+		uint32_t n = 0, count = 0;
+
+		if (kind == 'r' || kind == 'w' || kind == 'x') {
+			n = script_hex(&at, bytes, 8);
+			if (*at == ':') {
+				at++;
+				count = script_number(&at);
+				count = count > 12 ? 12 : count;
+			}
+		} else if (kind == 'd' || kind == 't') {
+			count = script_number(&at);
+		}
+		switch (kind) {
+		case 'r':
+			frame[0] = bytes[0], frame[1] = FTS_READ_CRC, frame[3] = (uint8_t)count;
+			snprintf(what, sizeof(what), "read %02x, %u", bytes[0], count);
+			probe_frame(what, frame, FTS_HEADER, FTS_DUMMY + count + 2);
+			break;
+		case 'w':
+			printf("touch probe: write %02x %02x, %u bytes: %s\n", bytes[0], bytes[1], n,
+			    n != 0 && fts_write(bytes, n) ? "taken" : "refused");
+			break;
+		case 'x':
+			probe_frame("raw", bytes, n, count);
+			break;
+		case 'd':
+			sleep_ms(count > 5000 ? 5000 : count);
+			break;
+		case 'p':
+			printf("touch probe: interrupt line reads %u\n", rd(int_pin + 4) & 1);
+			break;
+		case 'l':
+			printf("touch probe: firmware %s\n", fw_load() ? "loaded" : "not loaded");
+			break;
+		case 't':
+			interrupt_catch(false);
+			for (uint32_t ms = 0; ms < count * 1000; ms += 4) {
+				if (interrupt_pending() && reported++ < 40) {
+					frame[0] = 0x01, frame[1] = FTS_READ_CRC, frame[3] = 8;
+					probe_frame("REPORT", frame, FTS_HEADER, FTS_DUMMY + 8 + 2);
+				}
+				sleep_ms(4);
+			}
+			break;
+		default:
+			printf("touch probe: the script's step '%c' is none\n", kind);
+			return;
+		}
+		if (*at == ',') {
+			at++;
+		} else if (*at != 0) {
+			printf("touch probe: the script is not understood at \"%s\"\n", at);
+			return;
+		}
+	}
+	printf("touch probe: the script is over\n");
+}
+
 static void
 probe_thread(__unused void *arg, __unused wait_result_t wr)
 {
-	touch_probe();
+	static char script[512];
+
+	if (PE_parse_boot_argn("touch_script", script, sizeof(script))) {
+		spi_init();
+		touch_script(script);
+	} else {
+		touch_probe();
+	}
 	thread_terminate(current_thread());
 }
 
