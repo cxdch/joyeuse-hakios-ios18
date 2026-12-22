@@ -331,7 +331,10 @@ rm -f "$ENT"
 # locationd is allowed out of mkjobs.py's DENY: without its job Location Services never start (the toggle in
 # Settings does nothing, no app gets a position), and mkimage26 only puts /usr/libexec/locationd (40 MB) in the
 # image when a job names it. Its Mach services stay on demand (--rest), so it runs only when an app asks.
-(cd "$US" && ALLOW="audio bluetooth locationd ${ALLOW:-}" ./mkjobs.py --rest "$S/rootfs" "$J" $JOBS)
+# duetexpertd as well: iOS 18 takes the list of 16.5, which leaves it out, and it is who tells PosterBoard what the wallpaper
+# gallery has in it (com.apple.proactive.FaceSuggestions.xpc). Without it "Add New Wallpaper" is an empty sheet ("no gallery
+# received? Erroring out...", 18.7.8 on a miatoll).
+(cd "$US" && ALLOW="audio bluetooth locationd duetexpertd ${ALLOW:-}" ./mkjobs.py --rest "$S/rootfs" "$J" $JOBS)
 for job in "$J"/*audiomxd* "$J"/*bluetoothd*; do
 	if [ -e "$job" ]; then echo "  job $(basename "$job")"; fi
 done

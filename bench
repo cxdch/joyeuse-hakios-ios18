@@ -356,7 +356,10 @@ run() { # run OEM-COMMAND LABEL
 			result=$(FB_TIMEOUT=15 fb getvar result | grep '^result:')
 			# (no answer for half a minute and the loader gone -- the phone reset -- is a run that hung, whatever the deadline)
 			case "$result" in
-			"") silent=$((silent + 1)); [ "$silent" -ge 15 ] && [ "$(state)" != loader ] && break ;;
+			# (a kernel with every core, cpus=8 without bootcpu=, leaves the loader none to answer from: "loader-busy" until
+			# the run's own end. Taken for a reset, it had the loader restarted, and the log lost, as it came back)
+			"") silent=$((silent + 1))
+				if [ "$silent" -ge 15 ]; then case "$(state)" in loader*) ;; *) break ;; esac; fi ;;
 			*running*) silent=0 ;;
 			*) break ;;
 			esac
