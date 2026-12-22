@@ -32,3 +32,15 @@ three jobs of its: `expr` says 42, `cat` the version file (18.7.8, 22H352), `mou
 
 The whole system followed the same night (22H352's rootfs and cryptexes through `darwin/tools/mkimage26.py --prune`, 3.1 GB, in
 RAM): the home screen, drawn by the processor, with `launchd_unsecure_cache=1 island=0 ipc_opted_out=1 cpus=8 cpufreq=1`.
+
+Later the same day, on the phone, each seen in a run's log or a picture of its screen (`bootcpu=7`):
+
+| | |
+| --- | --- |
+| Works | touch, battery, the GPU (`a618=8`), the wallpaper gallery, dark and tinted icons; Control Center's brightness slider; the flashlight, asked through AVFoundation; Settings' list of Wi-Fi networks (`modem=1 wifi=1 ufs=2`) |
+| Reaches the hardware without an error | sound (`adsp=1 adsp_after=15 sound=4`): the amplifier starts and stops with what iOS plays |
+| Not tried | joining a Wi-Fi network |
+| Not there | anything drawn with Metal (animated wallpapers); recovery from a GPU hang; Bluetooth; the camera |
+
+iOS 18's libsystem_kernel wants version 18 of Skywalk's channel layout, this kernel has 19: a kernel for it is built with
+`KCONFIG_FRAGMENTS="darwin ios18"` (without that `rapportd` dies at every start).

@@ -40,6 +40,7 @@ GPU generation, a radio, a codec, a camera block.
 | `phone` | Every driver of a phone's, none of the emulator's. |
 | `qemu` | The emulator's drivers only: a kernel for `tools/qemu-kernel.sh`. |
 | `bringup` | Only the drivers common to every Snapdragon: the first kernel of a chip or a phone this tree has not run on ([porting.md](porting.md)). |
+| `ios18` | On top of `darwin`: for a user space of iOS 18 (`USER_SPACE_IOS18`: Skywalk's channel layout as its libsystem_kernel wants it). |
 
 A fragment is Linux's: `CONFIG_NAME=y`, `CONFIG_NAME=n` or `# CONFIG_NAME is not set`, one a line, comments with `#`.
 Several are read in order, the later winning; what one asks is taken where the dependencies allow it, and said where
