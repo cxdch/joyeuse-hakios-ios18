@@ -1649,8 +1649,19 @@ gpu_dcvs_votes(void)
 static void
 gpu_bw_table(uint32_t *m)
 {
-	static const uint32_t ddr_addrs[3] = { 0x50000, 0x5003c, 0x5000c };
+	static const char *const ddr_names[3] = { "MC0", "SH0", "ACV" };
+	uint32_t ddr_addrs[3] = { 0x50000, 0x5003c, 0x5000c }, cnoc = 0x5007c, a;
 
+	/* (cmd-db knows better than Linux's constants, which are sc7180's: this phone's CN0 is at 0x500a8, its gfx.lvl at 0x30050) */
+	for (unsigned i = 0; i < 3; i++) {
+		if (cmddb_lookup(ddr_names[i], &a, NULL, 0, NULL) == (int)CMDDB_SLAVE_BCM) {
+			ddr_addrs[i] = a;
+		}
+	}
+	if (cmddb_lookup("CN0", &a, NULL, 0, NULL) == (int)CMDDB_SLAVE_BCM) {
+		cnoc = a;
+	}
+	printf("a618: bandwidth votes: ddr %#x %#x %#x, cnoc %#x\n", ddr_addrs[0], ddr_addrs[1], ddr_addrs[2], cnoc);
 	bzero(m, 4 * BW_TBL_DW);
 	m[0] = MSG_HDR(H2F_MSG_BW_VOTE_TBL, BW_TBL_DW, 0);
 	m[1] = 1;               /* bw_level_num */
@@ -1658,7 +1669,7 @@ gpu_bw_table(uint32_t *m)
 	m[3] = 3;               /* ddr_cmds_num */
 	m[4] = 0x01;            /* cnoc_wait_bitmask */
 	m[5] = 0x01;            /* ddr_wait_bitmask */
-	m[6] = 0x5007c;
+	m[6] = cnoc;
 	m[12] = 0x40000000;
 	m[18] = 0x60000001;
 	for (unsigned i = 0; i < 3; i++) {
