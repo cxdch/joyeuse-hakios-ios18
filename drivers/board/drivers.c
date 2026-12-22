@@ -24,6 +24,7 @@
 #include "board.h"
 #include "kconfig.h"                    /* (the configuration: CONFIG_NAME 1 or 0, tools/gen_headers.py) */
 #include "log.h"
+#include "miatoll.h"
 
 extern void darwin_bt_uart_init(void);
 extern void darwin_bt_wcn6750_init(void);
@@ -40,6 +41,10 @@ touch_controller_init(void)
 {
 	int32_t asked = 0;
 
+	if (darwin_is_miatoll()) {
+		miatoll_touch_init();   /* ft8756=1 or nt36675=1, by the panel */
+		return;
+	}
 	if (darwin_board_has(DARWIN_HAS_TOUCH_FT3658U)) {
 		if (CONFIG_TOUCH_FTS) {
 			darwin_fts_init();
@@ -109,6 +114,9 @@ darwin_drivers_init(void)
 	if (CONFIG_BATTERY_FROM_LOADER) {
 		darwin_battery_init();  /* boot-arg battery=1: the charger's state, from the loader */
 	}
+	if (darwin_is_miatoll()) {
+		miatoll_battery_init();  /* boot-arg qg=1: the PM6150's fuel gauge */
+	}
 	if (CONFIG_QCOM_UFS) {
 		darwin_ufs_init();  /* the phone's storage, read only */
 	}
@@ -142,13 +150,17 @@ darwin_drivers_init(void)
 	if (CONFIG_SPEAKER_AMPS) {
 		darwin_speaker_init();  /* boot-arg speaker_probe=N: a look at the speaker amplifiers */
 	}
-	if (CONFIG_HAPTIC) {
+	if (CONFIG_HAPTIC && darwin_is_miatoll()) {
+		miatoll_haptic_init();  /* boot-arg aw8624=N */
+	} else if (CONFIG_HAPTIC) {
 		darwin_haptic_init();  /* boot-arg haptic=N: the vibration motor */
 	}
 	if (CONFIG_IMU_LSM6DSO) {
 		darwin_imu_init();  /* boot-arg sensors=N: the motion sensor, the phone's orientation */
 	}
-	if (CONFIG_TORCH) {
+	if (CONFIG_TORCH && darwin_is_miatoll()) {
+		miatoll_torch_init();  /* boot-arg torch=N: the PM6150L's module */
+	} else if (CONFIG_TORCH) {
 		darwin_torch_init();  /* boot-arg torch=N: the flashlight */
 	}
 	if (CONFIG_CAMERA_SM7325) {

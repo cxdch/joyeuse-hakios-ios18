@@ -10,7 +10,8 @@ device tree are from it.
 | --- | --- |
 | Described, with a driver in this kernel | cores and their clocks (OSM), interrupt controller, virtual timer on interrupt 19, PMIC arbiter, power and volume keys, RTC, temperature sensors, UFS controller, the firmware's framebuffer |
 | Not described on purpose | the pins: this SoC has them in separate tiles, the drivers take one address |
-| Needs a driver carried over from `hakios` | touch (FT8756, NT36675), backlight (PM6150L WLED), battery (PM6150), speaker (TAS2562), vibration (AW8624), torch (PM6150L), Wi-Fi (WCN3990 on ath10k), GPU (Adreno 618) |
+| Carried over from `hakios`, started with an argument, not yet seen with this kernel | touch (`ft8756=1` Huaxing panel, `nt36675=1` Tianma), backlight (`backlight=2`, the PM6150L's WLED), battery (`qg=1 charge=1`), torch (`torch=3`), vibration (`aw8624=N`; a joyeuse's Android has `qti-haptics` instead: look first, `aw8624=1`). `firmware/miatoll/fw/` has their files |
+| Still to be carried over | speaker (TAS2562, with the audio DSP), USB network, Wi-Fi (WCN3990 on ath10k), GPU (Adreno 618) |
 
 The kernel never writes the storage: `board.dts` names no `storage { }`. The loader does, whatever `bench` says of itself: its
 log goes raw into the partition `logdump`, unless it is built with `-DLOADER_LOG_IN_RAM`, as here. The payload is at `0xB0000000` in this phone's UEFI, so
@@ -29,5 +30,5 @@ ramdisk of iOS 18.7.8 (22H352, iPhone XR), made into a root by `darwin/tools/ram
 On the phone the same day, from RAM: that launchd (without the ramdisk's restore, imaging and DriverKit services) and
 three jobs of its: `expr` says 42, `cat` the version file (18.7.8, 22H352), `mount` the root. No panic in 60 seconds.
 
-Not tried: the full system (SpringBoard), which needs the 7 GB system image, and libraries of `darwin/userland` made for
-22H352 (they know 26.x and 27.x). 
+The whole system followed the same night (22H352's rootfs and cryptexes through `darwin/tools/mkimage26.py --prune`, 3.1 GB, in
+RAM): the home screen, drawn by the processor, with `launchd_unsecure_cache=1 island=0 ipc_opted_out=1 cpus=8 cpufreq=1`.

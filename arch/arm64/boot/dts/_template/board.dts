@@ -34,7 +34,7 @@
 	backlight {
 		type = "soft";                  // "dcs": MIPI DCS 0x51 through the DSI controller (most AMOLED panels);
 		                                // "soft": the picture is darkened in software, which works anywhere;
-		                                // "none": nothing
+		                                // "wled": a PM6150L's WLED as miatoll has it; "none": nothing
 		// For "dcs", from the panel's node in the Android device tree:
 		// panel-mode = "command";      // qcom,mdss-dsi-panel-type: dsi_cmd_mode -> "command", dsi_video_mode -> "video"
 		// min = <1>;                   // qcom,mdss-dsi-bl-min-level

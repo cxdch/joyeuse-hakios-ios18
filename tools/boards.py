@@ -132,7 +132,7 @@ CAMERA_SENSOR = {'name': (str, True), 'chip': (CAMERA_CHIPS, True), 'cci': ([int
 CAMERA_SENSORS_MOST = 4         # (struct darwin_board's room)
 BOARD_SCHEMA = {
     '': {'name': (str, True), 'description': (str, True), 'soc': (str, True), 'features': ([str], True)},
-    'backlight': {'type': (('dcs', 'soft', 'none'), True), 'panel_mode': (('command', 'video'), False),
+    'backlight': {'type': (('dcs', 'soft', 'wled', 'none'), True), 'panel_mode': (('command', 'video'), False),
                   'min': (int, False), 'max': (int, False), 'restore': (int, False), 'bytes': (int, False),
                   'byte_order': (('msb-first', 'lsb-first'), False)},
     'thermal': {'floor_mhz': ([int], False)},
@@ -439,6 +439,7 @@ def status_text(name, board, soc):
          'no [loader] section: started by another loader, or not yet (Documentation/porting.md, step 3)')
     line('backlight', {'dcs': 'the panel takes MIPI DCS brightness (backlight=1 looks, backlight=2 writes)',
                        'soft': 'the picture is darkened in software',
+                       'wled': "the PM6150L's WLED, miatoll's (backlight=1 looks, backlight=2 writes)",
                        'none': 'none'}.get(light.get('type'), 'no [backlight] section'))
     line('thermal', 'its floors are set (thermal=1 looks, thermal=2 limits)' if 'thermal' in board else
          'no [thermal] section' + ('' if 'thermal' in soc and ('cpufreq' in soc or 'scmi_perf' in soc) else
@@ -1013,7 +1014,7 @@ def table_text(socs, boards):
             flip = board.get('screen', {}).get('flip_region', 0) if 'scanout_pipe' in d and 'ctl0' in d else 0
             out.append(f'\t\t.display = {{ .intf = {d["intf1"]:#010x}, .scanout_pipe = {d.get("scanout_pipe", 0):#010x}, '
                        f'.ctl0 = {d.get("ctl0", 0):#010x}, .scanout_flush_bit = {d.get("scanout_flush_bit", 0)}, .flip_region = {flip:#x} }},')
-        kind = {'dcs': 'DARWIN_BACKLIGHT_DCS', 'soft': 'DARWIN_BACKLIGHT_SOFT'}.get(light.get('type'), 'DARWIN_BACKLIGHT_NONE')
+        kind = {'dcs': 'DARWIN_BACKLIGHT_DCS', 'soft': 'DARWIN_BACKLIGHT_SOFT', 'wled': 'DARWIN_BACKLIGHT_WLED'}.get(light.get('type'), 'DARWIN_BACKLIGHT_NONE')
         if dcs:
             out += [
                 '\t\t.backlight = {',

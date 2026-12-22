@@ -56,6 +56,8 @@ extern void darwin_mpss_stop(void);
 extern void darwin_mpss_quiesce(void);
 extern void darwin_ddr_quiesce(void);
 extern void darwin_haptic_quiesce(void);
+extern void miatoll_haptic_quiesce(void);
+extern void miatoll_torch_quiesce(void);
 extern void darwin_imu_quiesce(void);
 extern void darwin_goodix_quiesce(void);
 extern void darwin_fts_quiesce(void);
@@ -630,6 +632,8 @@ loader_return(void)
 	darwin_synaptics_quiesce();    /* the Synaptics TCM controller's polling stopped and the chip powered off, likewise */          /* the FocalTech touch controller's polling stopped and the chip powered off, likewise */
 	darwin_ft5x06_quiesce();       /* ... and the one on I2C, its bus's pins given back as they were found */
 	darwin_torch_quiesce();        /* the flashlight off, if it was lit */
+	miatoll_torch_quiesce();        /* ... miatoll's, and its motor's chip (each does nothing where it was not started) */
+	miatoll_haptic_quiesce();
 	darwin_backlight_quiesce();     /* the panel's light back where the loader expects it */
 	darwin_display_quiesce();       /* the panel back on the firmware's framebuffer, the frame on it copied there (flipping) */
 	darwin_thermal_quiesce();       /* the processors' groups back at the rows they were found at */

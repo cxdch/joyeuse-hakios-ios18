@@ -78,10 +78,12 @@
 
 #define say darwin_say
 
+#include "miatoll.h"
+
 /* ---- what differs between devices ----------------------------------------------------------------- */
 
-enum bl_backend { BL_NONE, BL_DCS, BL_SOFT };
-static const char *const bl_backend_names[] = { "none", "dcs", "soft" };
+enum bl_backend { BL_NONE, BL_DCS, BL_SOFT, BL_WLED };
+static const char *const bl_backend_names[] = { "none", "dcs", "soft", "wled" };
 
 /*
  * What is used: the board's values (board/board.h: arch/arm64/boot/dts/NAME/board.dts backlight { }, and its SoC's
@@ -129,7 +131,8 @@ bl_choose(void)
 	} else {
 		profile.board = board->name;
 		profile.backend = board->backlight.type == DARWIN_BACKLIGHT_DCS ? BL_DCS :
-		    board->backlight.type == DARWIN_BACKLIGHT_SOFT ? BL_SOFT : BL_NONE;
+		    board->backlight.type == DARWIN_BACKLIGHT_SOFT ? BL_SOFT :
+		    board->backlight.type == DARWIN_BACKLIGHT_WLED ? BL_WLED : BL_NONE;
 		profile.dsi = board->backlight.dsi;
 		profile.raw_min = board->backlight.raw_min;
 		profile.raw_max = board->backlight.raw_max;
@@ -493,6 +496,9 @@ apply(uint32_t level)
 		}
 		break;
 	}
+	case BL_WLED:
+		(void)miatoll_wled_set(level, true);    /* (its own thread follows, and says what goes wrong) */
+		break;
 	default:
 		break;
 	}
@@ -525,6 +531,9 @@ apply_dark(void)
 				soft_redraw();
 			}
 		}
+		break;
+	case BL_WLED:
+		(void)miatoll_wled_set(0, false);
 		break;
 	default:
 		break;
@@ -754,6 +763,12 @@ darwin_backlight_init(void)
 		say("backlight: dcs: the panel's brightness is ours: %u to %u, %u byte%s%s, %s mode\n", profile.raw_min,
 		    profile.raw_max, profile.bytes, profile.bytes == 1 ? "" : "s", profile.bytes == 2 ?
 		    (profile.little_endian ? " LSB first" : " MSB first") : "", profile.video_mode ? "video" : "command");
+	}
+	if (profile.backend == BL_WLED) {
+		miatoll_wled_init();            /* (backlight=1: it looks, and nothing is asked of it) */
+		if (mode < 2) {
+			profile.backend = BL_NONE;
+		}
 	}
 	if (profile.backend == BL_NONE) {
 		return;

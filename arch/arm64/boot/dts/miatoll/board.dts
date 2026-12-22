@@ -12,9 +12,9 @@
 	// 1), and both blocks work under the iOS 16.5 port at these addresses. Everything else waits: see README.md.
 	features = "cpufreq-epss", "buttons-pmic";
 
-	// The light is the PM6150L's WLED, which no driver here sets: the picture is darkened instead.
+	// The light is the PM6150L's WLED (drivers/board/miatoll_wled.c).
 	backlight {
-		type = "soft";
+		type = "wled";
 	};
 
 	// Two groups of cores: six Cortex-A55s, two Cortex-A76s.

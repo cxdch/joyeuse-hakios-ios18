@@ -76,6 +76,7 @@ enum {
 	DARWIN_BACKLIGHT_NONE = 0,
 	DARWIN_BACKLIGHT_DCS  = 1,              /* MIPI DCS 0x51 through the SoC's DSI controller */
 	DARWIN_BACKLIGHT_SOFT = 2,              /* the display driver darkens the picture */
+	DARWIN_BACKLIGHT_WLED = 3,              /* a PM6150L's WLED, as miatoll has it (miatoll_wled.c) */
 };
 
 /* how a camera sensor's supply is switched (board: sensor@N { } vana, vdig, vio) */
