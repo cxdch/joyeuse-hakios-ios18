@@ -142,6 +142,7 @@ static uint64_t gicr_mem[FRAMES * 0x20000 / 8];
 static uint64_t dt_reg[4] = { GICD_PHYS, sizeof(gicd_mem), GICR_PHYS, sizeof(gicr_mem) };
 static uint64_t dt_stride;
 static bool dt_has_stride;
+static uint32_t dt_vtimer;              /* the node's vtimer-intid; 0: it has none */
 
 static vm_offset_t
 ml_io_map(uint64_t phys, uint64_t size)
@@ -177,6 +178,11 @@ dt_property(const DTEntry entry, const char *name, void const **value, unsigned 
 	if (strcmp(name, "redistributor-stride") == 0 && dt_has_stride) {
 		*value = &dt_stride;
 		*size = sizeof(dt_stride);
+		return kSuccess;
+	}
+	if (strcmp(name, "vtimer-intid") == 0 && dt_vtimer != 0) {
+		*value = &dt_vtimer;
+		*size = sizeof(dt_vtimer);
 		return kSuccess;
 	}
 	return kError;
@@ -245,10 +251,10 @@ espi_ended(void)
 	CHECK(init(), "bring-up panicked: %s", panic_text);
 	nwrites = 0;
 	iar_queue[iar_count++] = 4096;
-	iar_queue[iar_count++] = GIC_INTID_VTIMER;
+	iar_queue[iar_count++] = gic_intid_vtimer;
 	take_interrupts();
 	CHECK(written("ICC_EOIR1_EL1", 4096), "the extended SPI was ended");
-	CHECK(written("ICC_EOIR1_EL1", GIC_INTID_VTIMER) && timer_ticks == 1, "the timer behind it was taken and ended");
+	CHECK(written("ICC_EOIR1_EL1", gic_intid_vtimer) && timer_ticks == 1, "the timer behind it was taken and ended");
 	CHECK(reg32(gicd_mem, ICENABLERE0) == 1, "masked in GICD_ICENABLER0E: 0x%x", reg32(gicd_mem, ICENABLERE0));
 	CHECK(gic_unhandled_count == 1 && gic_last_unhandled == 4096, "counted: %llu, last %u",
 	    (unsigned long long)gic_unhandled_count, gic_last_unhandled);
@@ -280,7 +286,7 @@ special_not_ended(void)
 		nwrites = 0;
 		iar_count = iar_next = 0;
 		iar_queue[iar_count++] = intid;
-		iar_queue[iar_count++] = GIC_INTID_VTIMER;
+		iar_queue[iar_count++] = gic_intid_vtimer;
 		take_interrupts();
 		CHECK(!written_at_all("ICC_EOIR1_EL1"), "%llu: no end written", (unsigned long long)intid);
 		CHECK(iar_next == 1, "%llu: the loop stopped there", (unsigned long long)intid);
@@ -306,7 +312,7 @@ restart_after_shutdown(void)
 	CHECK(init(), "the second bring-up panicked: %s", panic_text);
 	CHECK(written("ICC_IGRPEN1_EL1", 1), "Group 1 on again");
 	CHECK(written("ICC_PMR_EL1", 0xff), "every priority accepted again");
-	CHECK(reg32(gicr_mem, 0x20000 + GICR_ISENABLER0) & (1u << GIC_INTID_VTIMER), "the timer enabled again");
+	CHECK(reg32(gicr_mem, 0x20000 + GICR_ISENABLER0) & (1u << gic_intid_vtimer), "the timer enabled again");
 	CHECK(gicr_cpu_base[this_cpu] == (vm_offset_t)gicr_mem + 0x20000, "the same redistributor");
 }
 
@@ -343,6 +349,33 @@ distributor_too_small(void)
 	CHECK(gicd_base == 0, "nothing mapped");
 }
 
+/* the virtual timer where the device tree says (an SM7125: 19): enabled there, not on 27, and taken as the timer */
+static void
+vtimer_from_the_tree(void)
+{
+	controller(0x1f);
+	dt_vtimer = 19;
+	CHECK(init(), "bring-up panicked: %s", panic_text);
+	uint32_t enabled = reg32(gicr_mem, (uint32_t)(gicr_cpu_base[this_cpu] - (vm_offset_t)gicr_mem) + GICR_ISENABLER0);
+
+	CHECK((enabled & (1u << 19)) != 0 && (enabled & (1u << 27)) == 0, "enabled: 0x%x", enabled);
+	iar_queue[iar_count++] = 19;
+	take_interrupts();
+	CHECK(timer_ticks == 1 && written("ICC_EOIR1_EL1", 19), "taken as the timer: %d", (int)timer_ticks);
+	CHECK(gic_unhandled_count == 0, "not as nobody's");
+}
+
+/* one that is no PPI is refused, and the usual one used */
+static void
+bad_vtimer_refused(void)
+{
+	controller(0x1f);
+	dt_vtimer = 40;
+	CHECK(init(), "bring-up panicked: %s", panic_text);
+	CHECK(gic_intid_vtimer == 27, "27 kept: %u", gic_intid_vtimer);
+	CHECK(logged("vtimer-intid 40"), "said");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -350,6 +383,7 @@ main(int argc, char **argv)
 		{ "espi_ended", espi_ended }, { "lpi_ended", lpi_ended }, { "special_not_ended", special_not_ended },
 		{ "restart_after_shutdown", restart_after_shutdown }, { "bad_stride_refused", bad_stride_refused },
 		{ "stride_past_the_end", stride_past_the_end }, { "distributor_too_small", distributor_too_small },
+		{ "vtimer_from_the_tree", vtimer_from_the_tree }, { "bad_vtimer_refused", bad_vtimer_refused },
 	};
 
 	if (argc < 2) {

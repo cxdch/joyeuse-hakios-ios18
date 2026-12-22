@@ -33,6 +33,8 @@ darwin/userland/obj27/
 /arch/arm64/boot/dts/*/
 !/arch/arm64/boot/dts/_template/
 !/arch/arm64/boot/dts/qemu-virt/
+# ... but this fork's own phone
+!/arch/arm64/boot/dts/miatoll/
 /devices/
 qemu-kernel.log
 

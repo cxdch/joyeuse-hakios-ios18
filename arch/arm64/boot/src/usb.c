@@ -53,7 +53,7 @@ usb_dummy_notify(void *event, void *ctx)
 }
 
 static int
-usb_start(void)
+usb_start_device(void)
 {
 	static const efi_guid usb_guid = DARWIN_USB_DEVICE_GUID;
 	static const efi_guid qcom_usb_guid = QCOM_USB_DEVICE_GUID;
@@ -95,6 +95,31 @@ usb_start(void)
 	}
 	print("usb: started\n");
 	return 1;
+}
+
+/*
+ * usb_start_device(), its buffers kept below the board's usb-below: the firmware's driver takes the highest free memory
+ * below 4 GB, which on a phone of 4 GB splits the one block long enough for the kernel. That memory is held while the
+ * driver starts and given back before any window is chosen (window.c).
+ */
+static int
+usb_start(void)
+{
+	uint64_t hold = PLAT->usb_below, pages = 0;
+	int started;
+
+	if (hold != 0 && hold < 0x100000000ULL) {
+		pages = (0x100000000ULL - hold) >> 12;
+		if (EFI_ERROR(BS->allocate_pages(AllocateAddress, EfiLoaderData, pages, &hold))) {
+			print("usb: could not hold %x to 4 GB: the driver's buffers may land there\n", PLAT->usb_below);
+			pages = 0;
+		}
+	}
+	started = usb_start_device();
+	if (pages != 0) {
+		BS->free_pages(hold, pages);
+	}
+	return started;
 }
 
 /*

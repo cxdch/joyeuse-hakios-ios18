@@ -75,13 +75,19 @@
 
 #define GIC_SGI_SIGNAL          0           /* cpu_signal(): another processor wants this one's attention */
 #define GIC_SGI_STOP            1           /* psci_smp_stop_here(): the system is going back to the boot loader */
-#define GIC_INTID_VTIMER        27          /* EL1 virtual timer PPI */
+#define GIC_INTID_VTIMER_DEFAULT 27         /* EL1 virtual timer PPI, where the device tree names no other */
 #define GIC_INTID_SPI_MIN       32
 #define GIC_INTID_SPURIOUS_MIN  1020
 #define GIC_INTID_SPURIOUS_MOST 1023        /* 1020 to 1023 are no interrupt; above them there are others */
 #define GIC_INTID_ESPI_MIN      4096        /* extended SPIs (GICv3.1): 4096 to 5119 */
 #define GIC_SPI_MOST            48          /* attached at a time */
 #define GIC_PRIORITY_DEFAULT    0xa0
+
+/*
+ * The EL1 virtual timer's interrupt: the gic node's "vtimer-intid" when the loader gives one (an SM7125 has it on PPI 3,
+ * INTID 19, as the SDM845 and the SC7180 do), else the one Arm's base system architecture recommends.
+ */
+static uint32_t gic_intid_vtimer = GIC_INTID_VTIMER_DEFAULT;
 
 static vm_offset_t gicd_base, gicr_base;
 #define GICD_TYPER              0x0004  /* [4:0] ITLinesNumber: SPIs up to 32 * (N + 1) - 1 */
@@ -351,7 +357,7 @@ gic_irq_handler(__unused void *target, __unused void *refCon, __unused void *nub
 		}
 		gic_active_iar[cpu] = iar | GIC_IAR_TAKEN;
 
-		if (intid == GIC_INTID_VTIMER) {
+		if (intid == gic_intid_vtimer) {
 			/* same sequence as the FIQ path in sleh_fiq() */
 			getCpuDatap()->cpu_decrementer = -1; /* Large */
 			rtclock_intr(TRUE);
@@ -462,7 +468,7 @@ gic_v3_irq_sleep_enter(void)
 	vm_offset_t gicr = gicr_cpu_base[cpu_number()];
 
 	if (gicr != 0) {
-		*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(GIC_INTID_VTIMER)) = GIC_PRIORITY_SLEEP_TIMER;
+		*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(gic_intid_vtimer)) = GIC_PRIORITY_SLEEP_TIMER;
 	}
 	__builtin_arm_dsb(DSB_SY);
 	__builtin_arm_wsr64("ICC_PMR_EL1", GIC_PRIORITY_SLEEP_MASK);
@@ -475,7 +481,7 @@ gic_v3_irq_sleep_exit(void)
 	vm_offset_t gicr = gicr_cpu_base[cpu_number()];
 
 	if (gicr != 0) {
-		*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(GIC_INTID_VTIMER)) = GIC_PRIORITY_DEFAULT;
+		*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(gic_intid_vtimer)) = GIC_PRIORITY_DEFAULT;
 	}
 	__builtin_arm_dsb(DSB_SY);
 	__builtin_arm_wsr64("ICC_PMR_EL1", 0xff);
@@ -515,7 +521,7 @@ gic_v3_irq_cpu_init(void)
 {
 	int cpu = cpu_number();
 	vm_offset_t gicr;
-	uint32_t mine = 1u << GIC_INTID_VTIMER;
+	uint32_t mine;
 
 	/*
 	 * (the device tree's node is read once, by the boot processor; the rest is done every time a
@@ -561,6 +567,16 @@ gic_v3_irq_cpu_init(void)
 				    stride);
 			}
 		}
+		if (SecureDTGetProperty(entry, "vtimer-intid", &prop, &prop_size) == kSuccess &&
+		    prop_size >= sizeof(uint32_t)) {
+			uint32_t intid = *(uint32_t const *)prop;
+
+			if (intid >= 16 && intid < GIC_INTID_SPI_MIN) {
+				gic_intid_vtimer = intid;
+			} else {
+				kprintf("gic: vtimer-intid %u is not a PPI: not used\n", intid);
+			}
+		}
 		if (gicd_base == 0 || gicr_base == 0) {
 			panic("gic: cannot map the distributor/redistributor");
 		}
@@ -575,6 +591,8 @@ gic_v3_irq_cpu_init(void)
 	} else if (gic_cpu_up[cpu]) {
 		return;                 /* already set up, and not shut down since */
 	}
+
+	mine = 1u << gic_intid_vtimer;
 
 	/* System-register CPU interface */
 	__builtin_arm_wsr64("ICC_SRE_EL1", __builtin_arm_rsr64("ICC_SRE_EL1") | 1);
@@ -612,7 +630,7 @@ gic_v3_irq_cpu_init(void)
 	/* Virtual timer PPI (and those): Group 1 (IRQ), default priority, enabled */
 	gic_write32(gicr + GICR_IGROUPR0, gic_read32(gicr + GICR_IGROUPR0) | mine);
 	gic_write32(gicr + GICR_IGRPMODR0, gic_read32(gicr + GICR_IGRPMODR0) & ~mine);
-	*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(GIC_INTID_VTIMER)) = GIC_PRIORITY_DEFAULT;
+	*(volatile uint8_t *)(gicr + GICR_IPRIORITYR(gic_intid_vtimer)) = GIC_PRIORITY_DEFAULT;
 	gic_write32(gicr + GICR_ISENABLER0, mine);
 
 	/* Distributor: affinity routing, Group 1 enabled (normally already so) */
@@ -639,7 +657,7 @@ gic_v3_irq_cpu_init(void)
 
 	ml_install_interrupt_handler(NULL, 0, NULL, gic_irq_handler, NULL);
 	kprintf("gic: v3, distributor %p, cpu %d's redistributor %p, virtual timer on PPI %d\n",
-	    (void *)gicd_base, cpu, (void *)gicr, GIC_INTID_VTIMER);
+	    (void *)gicd_base, cpu, (void *)gicr, gic_intid_vtimer);
 }
 
 #endif /* GENERIC_GIC_V3_IRQ */

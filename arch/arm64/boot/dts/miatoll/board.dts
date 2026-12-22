@@ -1,0 +1,58 @@
+/dts-v1/;
+
+// Xiaomi Redmi Note 9S / 9 Pro / 9 Pro Max / Note 10 Lite, POCO M2 Pro (miatoll). Started by tools/boards.py new from
+// the phone's own tree; what it could not know, or took from the wrong node, is from the iOS 16.5 port that runs on the
+// phone (branch hakios of this fork and hakios-sm7125). NOT YET STARTED ON A PHONE with this kernel.
+/ {
+	name = "miatoll";                       // what the loader puts in /chosen/darwin-board
+	description = "Xiaomi Redmi Note 9S";
+	soc = "sm7125";
+
+	// Both drivers know this phone's kind of hardware (the OSM's layout; a power-on block with the keys in bits 0 and
+	// 1), and both blocks work under the iOS 16.5 port at these addresses. Everything else waits: see README.md.
+	features = "cpufreq-epss", "buttons-pmic";
+
+	// The light is the PM6150L's WLED, which no driver here sets: the picture is darkened instead.
+	backlight {
+		type = "soft";
+	};
+
+	// Two groups of cores: six Cortex-A55s, two Cortex-A76s.
+	thermal {
+		floor-mhz = <1000 1100>;
+	};
+
+	// Power and volume down are on the PM6150 (slave 0, power-on@800), not on the PM6150L's block, which has no keys.
+	buttons {
+		pon = <0x008>;
+		pon-name = "the PM6150's power-on block";
+		volume-up = <0x4c1>;
+		volume-up-name = "GPIO2 of the PM6150L";
+	};
+
+	rtc {
+		peripheral = <0x060>;
+		name = "the PM6150's RTC";
+	};
+
+	// The partition "darwin" is not named here, so nothing is ever written to the storage. To allow it, a phone's own
+	// GPT entry goes into storage { }, with write-first past the system volume (../_template/board.dts). The 64 GB phone
+	// of the iOS 16.5 port has blocks 10567680 to 14499834 (15 GiB), unique GUID b581e141-c857-47ad-a5c7-6b23a1f77be1,
+	// type 0fc63daf-8483-4772-8e79-3d69d8477de4. Another phone's differ.
+
+	loader {
+		fb-base = <0x9C000000>;         // cont_splash_memory; "Display Reserved" of miatollPkg
+		log-other-cpu;
+	};
+
+	uefi {
+		fd-base = <0x9FD00000>;         // miatollPkg, Mu-Silicium 3.6 (later releases do not start on this phone)
+		fd-size = <0x200000>;
+	};
+
+	boot {
+		fastboot-product = "curtana";   // the Note 9S; the others say joyeuse, excalibur or gram
+		cpus = <8>;
+		bootargs = "cpufreq=1", "buttons=1", "gpu=0", "wifi=0", "adsp=0", "haptic=0", "touchscreen=0", "launchd_unsecure_cache=1";
+	};
+};
