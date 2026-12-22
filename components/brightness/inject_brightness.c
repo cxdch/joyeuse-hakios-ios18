@@ -65,10 +65,16 @@ write_value(const char *name, int value)
 	return sysctlbyname(name, NULL, NULL, &value, sizeof(value)) == 0;
 }
 
-/* a number or a boolean, as a double; false if it is neither */
+/*
+ * a number or a boolean, as a double; false if it is neither. iOS 18's backboardd sets DisplayBrightness to a dictionary,
+ * { Brightness: 0.0 to 1.0, Commit: whether the finger is off the slider }: its Brightness then.
+ */
 static bool
 number_of(CFTypeRef value, double *out)
 {
+	if (value != NULL && CFGetTypeID(value) == CFDictionaryGetTypeID()) {
+		value = CFDictionaryGetValue((CFDictionaryRef)value, CFSTR("Brightness"));
+	}
 	if (value == NULL) {
 		return false;
 	}

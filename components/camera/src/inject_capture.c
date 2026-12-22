@@ -33,6 +33,10 @@
  * buffers, which leave the photograph the pipeline 16.5 had; and the software HEVC encoder is registered for HEIC
  * photographs.
  *
+ * iOS 18 has cameracaptured too, but its flashlight is still 16.5's C code (FigFlashlightCreate; there is no class
+ * FigFlashlightLocal): it asks +[BWFigCaptureDeviceVendor sharedCaptureDeviceVendor] for its device and stream. That
+ * code, and only that, known by where it calls from, gets a vendor of ours (flashlight_init_c() below).
+ *
  * (iOS 16.5 did all this in mediaserverd, by the addresses of the code it replaced:
  * userland/userland/src/inject_media.c.)
  */
@@ -44,6 +48,7 @@
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <pthread.h>
+#include <ptrauth.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -281,12 +286,131 @@ replace(const char *class_name, const char *selector, const char *types, IMP wit
 	return true;
 }
 
+/* ---- iOS 18: the flashlight in C ------------------------------------------------------------------- */
+
+/*
+ * The flashlight's functions that ask for the vendor, from FigFlashlightCreate on (22H352: 0x1a6395aec): its own ones
+ * after it (state, availability, notifications, the device's set-up at +0xdf8), and the device's giving back, apart
+ * (0x1a630b900). A caller anywhere else gets what iOS has. That this is the build they were read from is checked by the
+ * two exported functions' distance.
+ */
+#define C_CREATE        0x1a6395aecUL
+#define C_TYPE_ID       0x1a630bf90UL           /* FigFlashlightGetTypeID */
+static const struct { uintptr_t from, to; } c_code[] = {
+	{ C_CREATE, 0x1a6396bb0UL }, { 0x1a630b900UL, 0x1a630bac4UL },
+};
+static uintptr_t c_slide;
+static id c_vendor;
+static id (*original_shared_vendor)(id, SEL);
+
+static id
+shared_vendor(id self, SEL selector)
+{
+	uintptr_t caller = (uintptr_t)__builtin_extract_return_addr(__builtin_return_address(0)) - c_slide;
+
+	for (size_t i = 0; i < sizeof(c_code) / sizeof(c_code[0]); i++) {
+		if (caller >= c_code[i].from && caller < c_code[i].to) {
+			return c_vendor;
+		}
+	}
+	return original_shared_vendor(self, selector);
+}
+
+/* the vendor's: one device, always there for its client */
+static int
+vendor_register(__unused id self, __unused SEL selector, __unused int pid, __unused id description, __unused int priority,
+    __unused BOOL steal, __unused BOOL share, __unused int type, __unused id handler)
+{
+	return 1;
+}
+
+static id
+vendor_copy_device(__unused id self, __unused SEL selector, __unused int client, __unused BOOL inform, int *error)
+{
+	if (error != NULL) {
+		*error = 0;
+	}
+	say("darwin: cameracaptured: a flashlight client gets the kernel's flashlight\n");
+	return class_createInstance(device_class, 0);
+}
+
+static id
+vendor_copy_stream(__unused id self, __unused SEL selector, __unused id device, __unused int position, __unused int type, int *error)
+{
+	if (error != NULL) {
+		*error = 0;
+	}
+	return class_createInstance(stream_class, 0);
+}
+
+static void
+vendor_take_back(__unused id self, __unused SEL selector, __unused id device, __unused int client, __unused BOOL inform,
+    __unused BOOL at_once)
+{
+	torch_set(0);
+}
+
+/* (the flashlight is available while no other device than its own is in use) */
+static BOOL
+vendor_active_equals(__unused id self, __unused SEL selector, id device)
+{
+	return device == NULL || object_getClass(device) == device_class;
+}
+
+static void
+flashlight_init_c(void)
+{
+	static const struct { const char *selector, *types; IMP imp; } methods[] = {
+		{ "registerClientWithPID:clientDescription:clientPriority:canStealFromClientsWithSamePriority:"
+		  "deviceSharingWithOtherClientsAllowed:clientType:deviceAvailabilityChangedHandler:", "i@:i@iBBi@?", (IMP)vendor_register },
+		{ "copyDeviceForClient:informClientWhenDeviceAvailableAgain:error:", "@@:iB^i", (IMP)vendor_copy_device },
+		{ "copyStreamWithoutControlFromDevice:position:deviceType:error:", "@@:@ii^i", (IMP)vendor_copy_stream },
+		{ "takeBackDevice:forClient:informClientWhenDeviceAvailableAgain:prefersDeviceInvalidatedImmediately:", "v@:@iBB",
+		  (IMP)vendor_take_back },
+		{ "activeDefaultDeviceEquals:", "B@:@", (IMP)vendor_active_equals },
+	};
+	uintptr_t create = (uintptr_t)dlsym(RTLD_DEFAULT, "FigFlashlightCreate");
+	uintptr_t type_id = (uintptr_t)dlsym(RTLD_DEFAULT, "FigFlashlightGetTypeID");
+	Class theirs = objc_getClass("BWFigCaptureDeviceVendor"), ours;
+	Method shared = class_getClassMethod(theirs, sel_registerName("sharedCaptureDeviceVendor"));
+
+	create = (uintptr_t)ptrauth_strip((void *)create, ptrauth_key_function_pointer);
+	type_id = (uintptr_t)ptrauth_strip((void *)type_id, ptrauth_key_function_pointer);
+	if (create == 0 || type_id == 0 || create - type_id != C_CREATE - C_TYPE_ID || !types_are(shared, "@@:")) {
+		say("darwin: cameracaptured: not the build whose flashlight is known (%#lx, %#lx): it is left alone\n", create, type_id);
+		return;
+	}
+	for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
+		if (!types_are(class_getInstanceMethod(theirs, sel_registerName(methods[i].selector)), methods[i].types)) {
+			say("darwin: cameracaptured: no -[BWFigCaptureDeviceVendor %s] of type %s: the flashlight is left alone\n",
+			    methods[i].selector, methods[i].types);
+			return;
+		}
+	}
+	device_class = make_class("DarwinFlashlightDevice", false);
+	stream_class = make_class("DarwinFlashlightStream", true);
+	ours = make_class("DarwinFlashlightVendor", false);
+	for (size_t i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
+		class_addMethod(ours, sel_registerName(methods[i].selector), methods[i].imp, methods[i].types);
+	}
+	c_slide = create - C_CREATE;
+	c_vendor = class_createInstance(ours, 0);
+	original_shared_vendor = (id (*)(id, SEL))method_getImplementation(shared);
+	method_setImplementation(shared, (IMP)shared_vendor);
+	replace("FigCaptureThermalMonitor", "maxTorchLevel", "f@:", (IMP)max_torch_level, NULL);
+	say("darwin: cameracaptured: the flashlight is the kernel's (/dev/darwin-torch), iOS 18's way\n");
+}
+
 static void
 flashlight_init(void)
 {
 	Class local = objc_getClass("FigFlashlightLocal");
 	IMP was;
 
+	if (local == NULL) {
+		flashlight_init_c();
+		return;
+	}
 	device_ivar = local ? class_getInstanceVariable(local, "_device") : NULL;
 	stream_ivar = local ? class_getInstanceVariable(local, "_stream") : NULL;
 	if (device_ivar == NULL || stream_ivar == NULL) {
@@ -641,7 +765,7 @@ image_added(__unused const struct mach_header *header, __unused intptr_t slide)
 {
 	static bool done;
 
-	if (done || objc_getClass("FigFlashlightLocal") == NULL || objc_getClass("BWFigCaptureDeviceVendor") == NULL) {
+	if (done || objc_getClass("BWFigCaptureDeviceVendor") == NULL) {
 		return;
 	}
 	done = true;
