@@ -7,6 +7,7 @@
  *
  *   ft8756=1   the Huaxing panel: FocalTech FT8756
  *   nt36675=1  the Tianma panel:  Novatek NT36675
+ *   touch_probe=1  neither: which chip is there at all, for a screen that is not Xiaomi's (touch_probe() below)
  *
  * Shared, from Xiaomi's kernel for this phone (MiCode Xiaomi_Kernel_OpenSource, branch curtana-q-oss) and its
  * device tree (/soc/spi@a94000/touchscreen, compatible "focaltech,fts" "novatek,NVT-ts-spi"):
@@ -61,6 +62,9 @@
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 extern kern_return_t thread_terminate(thread_t thread);
 extern const uint8_t *darwin_image_file(const char *dir, const char *name, uint64_t *size, int *disk_out);
+
+#include "log.h"
+#define printf darwin_say
 
 static void
 sleep_ms(uint32_t ms)
@@ -945,17 +949,144 @@ nvt_thread(__unused void *arg, __unused wait_result_t wr)
 	thread_terminate(current_thread());
 }
 
+/* ---- which chip is there (touch_probe=1) ----------------------------------------------------------------- */
+
+/*
+ * A replacement screen has whatever touch controller its maker chose, on the same four pins, and Android's FocalTech
+ * driver takes it for an FT8756 without asking (its "IC ID" is a constant; its registers all read 0). Each kind is asked
+ * here for its identity in its own way, as its driver in the vendors' open kernels does, and every raw answer is said:
+ *   FocalTech   0xa3 and 0x9f (firmware running), 0x90 (boot ROM), in FTS frames
+ *   Novatek     the trim ID at 0x1f64e after an "eng" reset (nt36xxx_spi, nvt_ts_check_chip_ver_trim())
+ *   Himax       0x900000d0 through the AHB window, after sense off (hx83102, hx83112)
+ *   Ilitek      0x4009c in ICE mode (ili9881, ili7807, ili9882: TDDI v3)
+ * The commands are what each driver sends at its start; a chip of another kind may take one for something else, so the picture
+ * may be upset until the phone is started again. Nothing is loaded and nothing is kept.
+ */
+static void
+probe_say(const char *what, const uint8_t *rx, uint32_t length)
+{
+	char line[3 * 16 + 1] = "";
+
+	for (uint32_t i = 0; i < length && i < 16; i++) {
+		snprintf(line + 3 * i, sizeof(line) - 3 * i, " %02x", rx[i]);
+	}
+	printf("touch probe: %s:%s\n", what, line);
+}
+
+static void
+probe_frame(const char *what, const uint8_t *tx, uint32_t written, uint32_t read)
+{
+	uint8_t out[24] = { 0 }, in[24] = { 0 };
+
+	memcpy(out, tx, written);
+	spi_transfer(out, in, written + read);
+	spin_ns(200000);
+	if (what != NULL) {
+		probe_say(what, in, written + read);
+	}
+}
+
+static void
+touch_probe(void)
+{
+	static const struct { const char *name; uint32_t pull; } pulls[] = { { "no pull", 0 }, { "pulled down", 1 }, { "pulled up", 3 } };
+	uint32_t miso = rd(PIN_REGS(PIN_MISO));
+	uint8_t id[6] = { 0 }, high = 0, low = 0;
+
+	printf("touch probe: interrupt line reads %u; data in is configured %#x\n", rd(int_pin + 4) & 1, miso);
+	spi_init();
+	/* does anybody drive the line: with nobody there it follows the pull */
+	for (unsigned i = 0; i < sizeof(pulls) / sizeof(pulls[0]); i++) {
+		static const uint8_t nothing[4];
+
+		pin_configure(PIN_REGS(PIN_MISO), 2, false);
+		wr(PIN_REGS(PIN_MISO), (rd(PIN_REGS(PIN_MISO)) & ~3u) | pulls[i].pull);
+		spin_ns(100000);
+		probe_frame(pulls[i].name, nothing, 0, 8);
+	}
+	pin_configure(PIN_REGS(PIN_MISO), 2, false);
+
+	/* FocalTech */
+	{
+		static const uint8_t chip[] = { 0xa3, 0xa0, 0, 1 }, boot[] = { 0x90, 0xa0, 0, 2 };
+
+		probe_frame("FocalTech 0xa3", chip, sizeof(chip), 6);
+		probe_frame("FocalTech 0x90", boot, sizeof(boot), 7);
+		if (fts_chip_id(&high, &low)) {
+			printf("touch probe: FOCALTECH: chip ID %02x %02x\n", high, low);
+		} else if (fts_read(0x90, id, 2)) {
+			printf("touch probe: FOCALTECH: boot ID %02x %02x\n", id[0], id[1]);
+		}
+	}
+	/* Himax */
+	{
+		static const uint8_t cont[] = { 0xf2, 0x13, 0x31 }, inc[] = { 0xf2, 0x0d, 0x12 }, off1[] = { 0xf2, 0x31, 0x27 },
+		    off2[] = { 0xf2, 0x32, 0x95 }, address[] = { 0xf2, 0x00, 0xd0, 0x00, 0x00, 0x90 }, go[] = { 0xf2, 0x0c, 0x00 },
+		    data[] = { 0xf3, 0x08, 0x00 }, back1[] = { 0xf2, 0x31, 0x00 }, back2[] = { 0xf2, 0x32, 0x00 };
+
+		probe_frame(NULL, off1, sizeof(off1), 0);
+		probe_frame(NULL, off2, sizeof(off2), 0);
+		sleep_ms(20);
+		probe_frame(NULL, cont, sizeof(cont), 0);
+		probe_frame(NULL, inc, sizeof(inc), 0);
+		probe_frame(NULL, address, sizeof(address), 0);
+		probe_frame(NULL, go, sizeof(go), 0);
+		probe_frame("Himax 0x900000d0 (83 in the last byte is one)", data, sizeof(data), 4);
+		probe_frame(NULL, back1, sizeof(back1), 0);
+		probe_frame(NULL, back2, sizeof(back2), 0);
+	}
+	/* Ilitek */
+	{
+		static const uint8_t enter[] = { 0x82, 0x25, 0x62, 0x10, 0x18 }, pid[] = { 0x82, 0x25, 0x9c, 0x00, 0x04 },
+		    get[] = { 0x83 }, leave[] = { 0x82, 0x1b, 0x62, 0x10, 0x18 };
+
+		probe_frame(NULL, enter, sizeof(enter), 0);
+		sleep_ms(5);
+		probe_frame(NULL, pid, sizeof(pid), 0);
+		probe_frame("Ilitek 0x4009c (98 or 78 in the last byte is one)", get, sizeof(get), 5);
+		probe_frame(NULL, leave, sizeof(leave), 0);
+	}
+	/* Novatek, last: it is reset */
+	for (int attempt = 0; attempt < 3; attempt++) {
+		uint8_t command = 0x5a;
+
+		nvt_set_page(NVT_ENG_RST_ADDR);
+		nvt_write(NVT_ENG_RST_ADDR & 0x7f, &command, 1);
+		sleep_ms(2);
+		command = 0x69;
+		nvt_set_page(NVT_SWRST_N8_ADDR);
+		nvt_write(NVT_SWRST_N8_ADDR & 0x7f, &command, 1);
+		sleep_ms(15);
+		nvt_set_page(NVT_TRIM_ID_ADDR);
+		nvt_read(NVT_TRIM_ID_ADDR & 0x7f, id, sizeof(id));
+		probe_say("Novatek trim ID (75 66 03 is an NT36675, 72 66 03 an NT36672)", id, sizeof(id));
+		if (id[5] == 0x03) {
+			printf("touch probe: NOVATEK: NT36%x%02x\n", id[4], id[3]);
+			break;
+		}
+	}
+	printf("touch probe: done; interrupt line reads %u\n", rd(int_pin + 4) & 1);
+}
+
+static void
+probe_thread(__unused void *arg, __unused wait_result_t wr)
+{
+	touch_probe();
+	thread_terminate(current_thread());
+}
+
 /* ---- start ------------------------------------------------------------------------------------------------ */
 
 void
 miatoll_touch_init(void)
 {
-	uint32_t ft8756 = 0, nt36675 = 0;
+	uint32_t ft8756 = 0, nt36675 = 0, probe = 0;
 	thread_t thread;
 
 	PE_parse_boot_argn("ft8756", &ft8756, sizeof(ft8756));
 	PE_parse_boot_argn("nt36675", &nt36675, sizeof(nt36675));
-	if (!ft8756 && !nt36675) {
+	PE_parse_boot_argn("touch_probe", &probe, sizeof(probe));
+	if (!ft8756 && !nt36675 && !probe) {
 		return;
 	}
 	if (ft8756 && nt36675) {
@@ -968,7 +1099,7 @@ miatoll_touch_init(void)
 		printf("miatoll touch: cannot map the pins\n");
 		return;
 	}
-	if (kernel_thread_start(ft8756 ? touch_thread : nvt_thread, NULL, &thread) == KERN_SUCCESS) {
+	if (kernel_thread_start(probe ? probe_thread : ft8756 ? touch_thread : nvt_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);
 	}
 }
