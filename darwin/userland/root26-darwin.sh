@@ -455,8 +455,15 @@ echo "/darwin/lib/libdarwin-poster.dylib PosterBoard" >> $T/etc/inject.conf
 # duetexpertd, which tells PosterBoard what the wallpaper gallery holds: a data vault for its assets that is always there
 # (src: components/wallpaper/inject_duet.c)
 echo "/darwin/lib/libdarwin-duet.dylib duetexpertd" >> $T/etc/inject.conf
-# iconservicesagent: the dark and the tinted icons, drawn by Core Image on the processor (src: components/icons/inject_coreimage.c)
-echo "/darwin/lib/libdarwin-coreimage.dylib iconservicesagent" >> $T/etc/inject.conf
+# iconservicesagent: the dark and the tinted icons, drawn by Core Image on the processor (src: components/icons/inject_coreimage.c);
+# SpringBoard: Calendar's, with the day on it, which it puts together itself
+echo "/darwin/lib/libdarwin-coreimage.dylib iconservicesagent SpringBoard" >> $T/etc/inject.conf
+# fairplayd.H2 declines to serve FairPlay here, and whoever asks it waits for ever. In iOS 18 that is lockdownd, as it
+# starts; accountsd then waits for lockdownd, Notes (its lock on the notes held) for accountsd: a white application and a
+# blank widget. Inside fairplayd.H2 this takes the com.apple.fairplayd service over and answers every routine with a MIG
+# error, so that each call fails at once (components/apple-id/first-generation/inject_fairplay.c; DARWIN_FP_WATCH_ONLY=1
+# reverts to watching).
+echo "/darwin/lib/libdarwin-fairplay.dylib fairplayd.H2" >> $T/etc/inject.conf
 # CollectionsPoster, the WallpaperKit extension that draws the collections poster (src: components/wallpaper/inject_wallpaper.m)
 echo "/darwin/lib/libdarwin-wallpaper.dylib CollectionsPoster" >> $T/etc/inject.conf
 # BlueTool: the job bluetoothd asks to boot its controller, which here the kernel boots (bsd/dev/board/bt_wcn6750.c, bt=2):
@@ -547,11 +554,7 @@ if [ -n "${STOREFRONT:-}" ]; then
 	# own Wi-Fi. No host. (If the system image was built without SAPD_DIR, the start line below just finds no
 	# binary and the store falls back to signing on the device, as before.)
 	SAPD_RC=1
-	# fairplayd.H2 declines to serve FairPlay here and exits at once, so an AMS thread blocks for ever on a
-	# FairPlay MIG RPC and the whole App Store bootstrap stalls behind it. Inside fairplayd.H2 this takes the
-	# com.apple.fairplayd service over and answers every routine with a MIG error, so each AMS FairPlay call
-	# fails fast and the catalog proceeds (components/apple-id/first-generation/inject_fairplay.c; DARWIN_FP_WATCH_ONLY=1 reverts to watching).
-	echo "/darwin/lib/libdarwin-fairplay.dylib fairplayd.H2" >> $T/etc/inject.conf
+	# (The App Store's bootstrap stalls behind an AMS thread that asks fairplayd: libdarwin-fairplay.dylib, above, has it fail fast.)
 	# STORE_CONF="KEY=VALUE;KEY=VALUE": the store library's switches, in the file it reads on the phone
 	# (/var/darwin-store.conf). They have to be there before the daemons start, and /var is new every
 	# boot, so the file comes from the image. DARWIN_MAKE_TYPES=1 is the one that matters: with it
