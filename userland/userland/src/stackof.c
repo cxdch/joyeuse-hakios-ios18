@@ -33,7 +33,8 @@ find(const char *name)
 		char got[64] = "";
 
 		proc_name(pids[i], got, sizeof(got));
-		if (strcmp(got, name) == 0) {
+		/* (the kernel keeps 32 characters of a name, and hands out 31: a longer one, an extension's, is known by those) */
+		if (strcmp(got, name) == 0 || (strlen(name) >= 31 && strncmp(got, name, 31) == 0)) {
 			return pids[i];
 		}
 	}
