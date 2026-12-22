@@ -84,6 +84,10 @@ $DYN -dynamiclib -install_name /darwin/lib/libdarwin-tweaks.dylib -framework Cor
 $DYN -dynamiclib -install_name /var/jb/usr/lib/TweakInject/darwin-tweaktest.dylib -lobjc -o "$O/darwin-tweaktest.dylib" "$RN/../components/tweaks/tweak_test.c"
 $DYN -dynamiclib -install_name /darwin/lib/libdarwin-console.dylib -o "$O/libdarwin-console.dylib" "$RN/userland/console_log.c"
 $DYN -dynamiclib -install_name /darwin/lib/libdarwin-poster.dylib -framework CoreFoundation -lobjc -o "$O/libdarwin-poster.dylib" "$RN/../components/wallpaper/inject_poster.c"
+# duetexpertd, which tells PosterBoard what the wallpaper gallery holds (src: components/wallpaper/inject_duet.c)
+$DYN -dynamiclib -install_name /darwin/lib/libdarwin-duet.dylib -o "$O/libdarwin-duet.dylib" "$RN/../components/wallpaper/inject_duet.c"
+# iconservicesagent: the dark and the tinted icons, drawn by Core Image on the processor (src: components/icons/inject_coreimage.c)
+$DYN -dynamiclib -install_name /darwin/lib/libdarwin-coreimage.dylib -lobjc -o "$O/libdarwin-coreimage.dylib" "$RN/../components/icons/inject_coreimage.c"
 # (WALLPAPER_PNG=FILE: that picture built into it, shown over the poster: inject_wallpaper.m's own_picture)
 $DYN -dynamiclib -install_name /darwin/lib/libdarwin-wallpaper.dylib -framework Foundation -framework QuartzCore -framework CoreGraphics -lobjc \
 	${WALLPAPER_PNG:+-Wl,-sectcreate,__DATA,__darwin_wall,"$WALLPAPER_PNG"} -o "$O/libdarwin-wallpaper.dylib" "$RN/../components/wallpaper/inject_wallpaper.m"

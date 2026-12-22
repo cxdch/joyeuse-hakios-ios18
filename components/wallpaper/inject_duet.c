@@ -6,7 +6,7 @@
  * (ASEnsureDataVault), twice, and ends the program where both fail: "Cannot confirm that data vault exists", as
  * mobileassetd, who makes it, is not among our jobs. PosterBoard waited for a gallery that never came, and "Add New
  * Wallpaper" was an empty sheet (18.7.8 on a miatoll, nine crashes in two minutes). Nothing is downloaded here and the
- * assets are the ones of the system image, so there is nothing for a vault to keep: the question is answered yes.
+ * assets are the ones of the system image, so there is nothing for a vault to keep: the call is made one that went well.
  *
  * The caller is in the shared cache and bound to MobileAsset directly, where __interpose does not reach: the function's
  * first words are replaced, as components/island/inject_island.c does, before the program's main().
@@ -28,12 +28,11 @@ say(const char *text)
 __attribute__((constructor)) static void
 duet_init(void)
 {
-	/* BOOL ASEnsureDataVault(NSString *assetType, NSError **error): no error, YES */
-	static const uint32_t words[4] = {
+	/* void ASEnsureDataVault(NSString *assetType, NSError **error): it went well where there is no error */
+	static const uint32_t words[3] = {
 		0xb4000041,     /* cbz x1, 1f */
 		0xf900003f,     /* str xzr, [x1] */
-		0x52800020,     /* 1: mov w0, #1 */
-		0xd65f03c0,     /* ret */
+		0xd65f03c0,     /* 1: ret */
 	};
 	void *at;
 	uint64_t where;

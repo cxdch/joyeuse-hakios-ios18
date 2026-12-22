@@ -452,6 +452,11 @@ for f in $T/var/preferences/FeatureFlags/Domain/*.plist; do
 done
 # PosterBoard: a first wallpaper that draws without Metal, the collections poster (src: components/wallpaper/inject_poster.c)
 echo "/darwin/lib/libdarwin-poster.dylib PosterBoard" >> $T/etc/inject.conf
+# duetexpertd, which tells PosterBoard what the wallpaper gallery holds: a data vault for its assets that is always there
+# (src: components/wallpaper/inject_duet.c)
+echo "/darwin/lib/libdarwin-duet.dylib duetexpertd" >> $T/etc/inject.conf
+# iconservicesagent: the dark and the tinted icons, drawn by Core Image on the processor (src: components/icons/inject_coreimage.c)
+echo "/darwin/lib/libdarwin-coreimage.dylib iconservicesagent" >> $T/etc/inject.conf
 # CollectionsPoster, the WallpaperKit extension that draws the collections poster (src: components/wallpaper/inject_wallpaper.m)
 echo "/darwin/lib/libdarwin-wallpaper.dylib CollectionsPoster" >> $T/etc/inject.conf
 # BlueTool: the job bluetoothd asks to boot its controller, which here the kernel boots (bsd/dev/board/bt_wcn6750.c, bt=2):
