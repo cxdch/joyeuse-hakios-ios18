@@ -36,6 +36,7 @@
 #
 # usage: kernel/lx/build.sh [fetch]        "fetch" stops when the driver's sources are there
 set -e
+export LC_ALL=C         # (awk's toupper() makes the headers' names: in a Turkish locale an i becomes İ there)
 # GNU coreutils where the Mac setup put them (~/darwin_kernel/env/bin), before the system's tools:
 # macOS's own sha256sum is the BSD one, which knows neither -c nor --quiet
 [ -d "$HOME/darwin_kernel/env/bin" ] && PATH=$HOME/darwin_kernel/env/bin:$PATH

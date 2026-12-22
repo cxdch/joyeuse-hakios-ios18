@@ -49,6 +49,7 @@ static bool sta_thread_made;
 static bool sta_calls;                          /* the thread is in a call of the station side's */
 static unsigned sta_reads;                      /* ... and so many others are in its state() */
 static bool sta_on;                             /* the radio's power, as last asked for */
+static bool sta_wanted_off;                     /* Darwin has asked for the radio off (also before there was a station) */
 
 /* what has been asked for and not begun */
 static bool asked_power, asked_power_on, asked_scan, asked_join, asked_leave;
@@ -342,10 +343,15 @@ darwin_sta_attach(const struct darwin_sta_ops *ops)
 	memcpy(channels, given, count * sizeof(*channels));
 	channel_count = count;
 	sta_ops = ops;
-	sta_on = true;
+	sta_on = true;                          /* (the station comes up on) ... */
+	if (sta_wanted_off) {                   /* ... and is turned off at once if Darwin asked for that before it was there */
+		sta_on = false;
+		asked_power = true;
+		asked_power_on = false;
+	}
 	lck_mtx_unlock(&sta_lock);
 	thread_wakeup((event_t)&sta_ops);
-	darwin_apple80211_event(DARWIN_STA_POWER, 1);
+	darwin_apple80211_event(DARWIN_STA_POWER, !sta_wanted_off);
 }
 
 void
@@ -369,10 +375,11 @@ darwin_sta_present(void)
 	return sta_ops != NULL;
 }
 
+/* With no station yet (the radio is being brought up, or did not come up) it is what Darwin last asked for: on to begin with. */
 bool
 darwin_sta_powered(void)
 {
-	return sta_ops != NULL && sta_on;
+	return sta_ops != NULL ? sta_on : !sta_wanted_off;
 }
 
 bool
@@ -390,9 +397,15 @@ int
 darwin_sta_ask_power(bool on)
 {
 	lck_mtx_lock(&sta_lock);
+	sta_wanted_off = !on;
 	if (sta_ops == NULL) {
+		/*
+		 * No station yet: what is asked is kept, and done when there is one (darwin_sta_attach()). The switch in Settings
+		 * moves meanwhile -- refused, it stood "on" for good over a radio that had not come up (miatoll, 30 October).
+		 */
 		lck_mtx_unlock(&sta_lock);
-		return ENXIO;
+		darwin_apple80211_event(DARWIN_STA_POWER, on);
+		return 0;
 	}
 	sta_on = on;
 	asked_power = true;

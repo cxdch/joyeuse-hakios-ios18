@@ -32,6 +32,10 @@ bool miatoll_speaker_healthy(void);
 void miatoll_speaker_stop(void);
 void miatoll_speaker_quiesce(void);
 uint32_t miatoll_speaker_monitor(bool tell);
+/* the radio, a WCN3990 whose firmware is the modem's (wifi=1 with modem=1): wifi.c, mpss.c, lx.c */
+bool darwin_wifi_modem_firmware_ready(void);    /* the modem's Wi-Fi firmware is ready: true if the radio's driver is started on it */
+bool darwin_mpss_soc_serial(uint32_t *serial);  /* the SoC's serial number, from the shared memory */
+void darwin_lx_keep(unsigned long size);        /* the radio's memory in one piece, taken early for a radio brought up later */
 void miatoll_torch_init(void);          /* torch=N: the PM6150L's flash LED: miatoll_torch.c */
 void miatoll_torch_quiesce(void);
 void miatoll_a618_init(void);           /* a618=N: the Adreno 618, brought up step by step: adreno618.c */

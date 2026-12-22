@@ -179,6 +179,7 @@
 #include "smmu.h"
 #include "cache.h"
 #include "board.h"
+#include "miatoll.h"
 #include "time.h"
 
 static LCK_GRP_DECLARE(wifi_lock_group, "darwin-wifi");
@@ -328,6 +329,7 @@ printable(char *to, size_t to_size, const void *from, size_t size)
 /* ---- options --------------------------------------------------------------------------------------- */
 
 static bool whole;                      /* wifi=1: all of it, by itself (see the top of this file) */
+static bool miatoll;                    /* ... on the Redmi Note 9S: see "miatoll" at the end of this file */
 static volatile bool whole_runs;        /* ... and the thread that does it is at work */
 static volatile bool ending;            /* the run ends (darwin_wifi_stop()): no step more is taken, nor the driver kept */
 
@@ -343,6 +345,16 @@ darwin_wifi_option(const char *name)
 		uint32_t value;
 	} stands_for[] = { { "wifi_lx", 2 }, { "wifi_smmu", 2 }, { "wifi_station", 1 }, { "wifi_keep", 1 }, { "wifi_irq", 1 },
 			   { "wifi_ba", 1 }, { "wifi_wide", 1 } };
+	/*
+	 * miatoll (ath10k, kernel/lx/src10/lx_snoc.c): its copy engines are taken care of when they interrupt -- the device
+	 * tree's twelve wires, as Linux does (wifi_irq=0: looked at once a millisecond, which read the engines while the radio
+	 * idled and ended the system with an SError some 15 s after it was up); the firmware answers the access point's
+	 * requests for block acks itself; 20 MHz channels to begin with.
+	 */
+	static const struct {
+		const char *name;
+		uint32_t value;
+	} stands_for_miatoll[] = { { "wifi_irq", 1 }, { "wifi_ba", 0 }, { "wifi_wide", 0 } };
 	uint32_t value = 0;
 
 	if (strcmp(name, "wifi_quiet") == 0) {
@@ -353,6 +365,11 @@ darwin_wifi_option(const char *name)
 	}
 	if (PE_parse_boot_argn(name, &value, sizeof(value))) {
 		return value;
+	}
+	for (unsigned i = 0; miatoll && i < sizeof(stands_for_miatoll) / sizeof(stands_for_miatoll[0]); i++) {
+		if (strcmp(name, stands_for_miatoll[i].name) == 0) {
+			return stands_for_miatoll[i].value;
+		}
 	}
 	for (unsigned i = 0; whole && i < sizeof(stands_for) / sizeof(stands_for[0]); i++) {
 		if (strcmp(name, stands_for[i].name) == 0) {
@@ -3303,7 +3320,7 @@ step_qrtr(void)
  * its stream match registers cover that stream. Nothing is written.
  */
 static struct block apps_smmu = { "apps smmu", 0, 0x2000 };     /* where: the SoC file's smmu { }, at the start */
-#define RADIO_STREAM            (darwin_board()->smmu.wifi_stream[0])      /* the SoC file's smmu { } */
+#define RADIO_STREAM            (darwin_board()->smmu.wifi_stream[0])      /* the SoC file's smmu { }; miatoll's WCN3990 (dt: wifi@18800000, "iommus"): 0xc0 */
 #define RADIO_STREAM_MASK       (darwin_board()->smmu.wifi_stream[1])
 
 static void
@@ -3395,6 +3412,7 @@ smmu_look(void)
 static struct {
 	uint32_t wanted;                /* wifi_smmu */
 	bool found, on;
+	bool bypass;                    /* the boot chain lets the stream pass untranslated: addresses are physical */
 	uint32_t page, pages;           /* of the SMMU's registers: a page's size, and how many before the contexts' */
 	uint32_t match, context;        /* the stream match register and the context taken for the radio */
 	uint32_t old_smr, old_s2cr, old_sctlr;
@@ -3493,6 +3511,13 @@ radio_space_find(void)
 			    smr >> 16 & 0x7fff, s2cr);
 			used[s2cr & 0xff] = true;
 			if (((smr ^ RADIO_STREAM) & ~(smr >> 16 | RADIO_STREAM_MASK) & 0x7fff) == 0 && covering == ~0u) {
+				if (miatoll && (s2cr >> 16 & 3) == 1) {
+					/* (a second register for the stream would make the SMMU refuse both) */
+					printf("wifi: %u: MATCH REGISTER %u LETS THE RADIO'S STREAM %#x PASS UNTRANSLATED: the radio is given "
+					    "physical addresses, and the SMMU is not written\n", step, n, RADIO_STREAM);
+					radio_space.bypass = radio_space.found = true;
+					return true;
+				}
 				covering = n;
 				radio_space.old_smr = smr;
 				radio_space.old_s2cr = s2cr;
@@ -3689,7 +3714,18 @@ radio_map(uint64_t physical, uint64_t size, uint64_t attributes, unsigned long l
 		return true;
 	}
 	lck_mtx_lock(&darwin_smmu_lock);       /* (the sound may be looking for a free context at the same time) */
-	if ((!radio_space.found && !radio_space_find()) || !radio_enter(*address, physical, size, attributes)) {
+	if (!radio_space.found && !radio_space_find()) {
+		lck_mtx_unlock(&darwin_smmu_lock);
+		return false;
+	}
+	if (radio_space.bypass) {
+		lck_mtx_unlock(&darwin_smmu_lock);
+		radio_space.next -= size;       /* (the address is the memory's own) */
+		*address = physical;
+		printf("wifi: %u: the radio is to see %llu KB of ours at their own address, %#llx\n", step, size >> 10, physical);
+		return true;
+	}
+	if (!radio_enter(*address, physical, size, attributes)) {
 		lck_mtx_unlock(&darwin_smmu_lock);
 		if (radio_space.next == *address - RADIO_ADDRESSES + size) {
 			radio_space.next -= size;       /* (the addresses given back, for a try that comes after) */
@@ -3765,10 +3801,15 @@ radio_space_try(void)
 bool
 darwin_wifi_dsp_is_up(void)
 {
+	if (miatoll) {
+		return true;                    /* (the modem: its Wi-Fi firmware has said it is ready before the driver starts) */
+	}
 	printf("wifi: %u: the driver asks for the firmware's processor: it %s\n", step, dsp_started && glink.open ? "has been up "
 	    "since step 11, with the link of step 13" : "IS NOT UP");
 	return dsp_started && glink.open;
 }
+
+static const uint8_t *miatoll_driver_file(const char *name, uint64_t *size);
 
 /*
  * The radio's calibration and its regulatory database, for any phone. The names board.dts gives come first. Without them,
@@ -3838,11 +3879,16 @@ darwin_wifi_driver_file(const char *name, uint64_t *size)
 	const char *last = strrchr(name, '/'), *found;
 
 	last = last == NULL ? name : last + 1;
+	if (miatoll) {
+		return miatoll_driver_file(last, size);
+	}
 	if (strcmp(last, "board.bin") == 0 || strcmp(last, "regdb.bin") == 0) {
 		return darwin_wifi_calibration(last[0] == 'r', &found, size);
 	}
 	return NULL;
 }
+
+static bool miatoll_radio_address(uint8_t *address);
 
 /*
  * The radio's own address. Its firmware has none (it says zeros): Android keeps the phone's in
@@ -3878,6 +3924,9 @@ darwin_wifi_radio_address(uint8_t *address)
 				    step);
 				return true;
 			}
+		}
+		if (miatoll) {
+			return miatoll_radio_address(address);
 		}
 		printf("wifi: %u: the driver asks for the radio's address: none was given (wifi_mac), none in /chosen\n", step);
 		return false;
@@ -3989,6 +4038,14 @@ darwin_wifi_stop(void)
 		tell("wifi: the network is left before the radio goes off\n");
 	}
 	darwin_apple80211_summary();
+	if (miatoll) {
+		/* (the firmware is the modem's, and stops with it: the driver goes down in order, and the radio's stream is let go) */
+		darwin_lx_stop();
+		lck_mtx_lock(&darwin_smmu_lock);
+		radio_space_off();
+		lck_mtx_unlock(&darwin_smmu_lock);
+		return;
+	}
 	lck_mtx_lock(&dsp_lock);
 	if (dsp_started && !dirty) {
 		bool down = dsp_shutdown("the run is about to end");
@@ -4013,6 +4070,10 @@ void
 darwin_wifi_quiesce(void)
 {
 	darwin_apple80211_summary();           /* (also when the run is ended from the phone: five fingers) */
+	if (miatoll) {
+		radio_space_off();              /* (no lock: one processor is left; the modem's firmware is stopped with the modem) */
+		return;
+	}
 	if (!dsp_started && !dirty) {
 		/* (with wifi=1 the radio is shown its memory before the DSP is started: a run that ends before that, or whose
 		 * bring-up gave up before it, leaves the mapping -- and the next kernel would find a match for the radio's stream
@@ -4149,6 +4210,329 @@ whole_thread(__unused void *parameter, __unused wait_result_t result)
 	thread_terminate(current_thread());
 }
 
+/* ---- miatoll: the Redmi Note 9S --------------------------------------------------------------------- */
+
+/*
+ * The radio of this phone is a WCN3990, whose firmware is not a DSP of its own to start: it is part of the modem's
+ * (wlanmdsp.mbn), which board/mpss.c starts with modem=1. That driver's client of the firmware's
+ * service (WLFW) gives it its memory and its board's data, and when the firmware says it is ready it hands it over here
+ * (darwin_wifi_modem_firmware_ready()). From there on it is Linux's ath10k (tools/mk-ath10k.sh, its bus in
+ * kernel/lx/src10/lx_snoc.c) on the modem's QRTR: its own client hears that the firmware is ready, sends the copy engines'
+ * configuration and the mode, and drives the radio's copy engines at 0x18800000 -- whose rings it is shown through the
+ * application processors' SMMU as stream 0xc0 (dt: wifi@18800000), in a context of ours as on the POCO (radio_map()).
+ * Its station is Darwin's Wi-Fi, en0 (the USB cable is then en2: board/usbnet.c).
+ *
+ * Nothing of the WCN6750's steps above is run here. Boot-args: wifi=1 (with modem=1), wifi_mac (else the address is
+ * made of the SoC's serial number), wifi_loud=0 to keep the driver's log back until something fails.
+ */
+#define MIATOLL_RADIO_MEMORY    (44ul << 20)    /* the layer's pool (kernel/lx/src/lx_base.c: POOL_SIZE), taken at the start */
+
+/*
+ * ath10k's "firmware-N.bin" for this chip holds no firmware -- the WCN3990's is the modem's -- only what the driver is to
+ * know of that firmware's interfaces: elements after the magic "QCA-ATH10K" (core.c: ath10k_core_fetch_firmware_api_n()).
+ * What Linux's ath10k/WCN3990/hw1.0 file says is said here: WMI and HTT are the "TLV" ones (5: 4, 6: 3); the firmware is
+ * not loaded by the driver ("non-bmi", feature 19) and takes management frames by reference (18).
+ */
+static const uint8_t ath10k_features_file[] = {
+	'Q', 'C', 'A', '-', 'A', 'T', 'H', '1', '0', 'K', 0, 0,         /* the magic, its 0, and up to four */
+	0, 0, 0, 0, 8, 0, 0, 0, 'h', 'a', 'k', 'i', 'o', 's', '-', 'm', /* FW_VERSION: a name, 8 bytes */
+	2, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0x0c, 0,                          /* FEATURES: bits 18 and 19 */
+	5, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0,                             /* WMI_OP_VERSION: TLV */
+	6, 0, 0, 0, 4, 0, 0, 0, 3, 0, 0, 0,                             /* HTT_OP_VERSION: TLV */
+};
+
+static const uint8_t *
+miatoll_driver_file(const char *name, uint64_t *size)
+{
+	if (strcmp(name, "firmware-5.bin") == 0) {
+		*size = sizeof(ath10k_features_file);
+		return ath10k_features_file;
+	}
+	printf("wifi: the driver asks for %s, which there is none of here\n", name);
+	return NULL;
+}
+
+/*
+ * Android takes the radio's address from the phone's storage; here it is wifi_mac, or else made of the SoC's serial
+ * number -- the same every run on this phone, another on another --, as a locally administered one (02:...).
+ */
+static bool
+miatoll_radio_address(uint8_t *address)
+{
+	uint32_t serial = 0;
+
+	if (!darwin_mpss_soc_serial(&serial)) {
+		serial = 0x4b3e9001;
+		printf("wifi: the radio's address: none was given (wifi_mac) and the SoC's serial number cannot be read: a fixed one\n");
+	} else {
+		printf("wifi: the radio's address: none was given (wifi_mac): it is made of the SoC's serial number\n");
+	}
+	address[0] = 0x02;
+	address[1] = 0x4e;
+	address[2] = (uint8_t)(serial >> 24);
+	address[3] = (uint8_t)(serial >> 16);
+	address[4] = (uint8_t)(serial >> 8);
+	address[5] = (uint8_t)serial;
+	return true;
+}
+
+/*
+ * The radio's supplies, voted for by the application processor as Android's icnss driver does (dt: qcom,icnss@18800000,
+ * vdd-*-supply; downstream icnss.c's table, with the tree's qcom,vdd-cx-mx-config and qcom,vdd-3.3-ch*-config), before the
+ * driver first touches the copy engines and for as long as the radio is up. Without them the rails were on only by others'
+ * votes -- the boot chain's and the modem's, which the modem gives up a little after it has started (a proxy vote): about
+ * 15 s after the radio was up its registers went away under the poller, and the next read of a copy engine ended the system
+ * with an SError ("Unhandled implementation specific error", ath10k_ce_completed_send_next via looker(); 12 November 2026).
+ * A vote can only keep a rail on: RPMh grants the highest of all its voters'. wifi_rails=0 leaves them as they are.
+ */
+#define MIATOLL_RSC_PHYS        0x18220000UL    /* the application processor's "DRV 2" (as darwin.goodix.c, board/cpufreq.c) */
+#define MIATOLL_RSC_SIZE        0x10000UL
+#define MIATOLL_TCS(reg)        (miatoll_rsc + 0xd00 + (reg))   /* command slot set 0, an "active" one */
+#define VRM_VOLTAGE             0               /* a regulator's registers, from its address: millivolts */
+#define VRM_ENABLE              4
+#define VRM_MODE                8
+#define VRM_MODE_LDO_HPM        7
+
+static vm_offset_t miatoll_rsc;
+
+static uint32_t
+miatoll_tcs_rd(uint32_t reg)
+{
+	return *(volatile uint32_t *)MIATOLL_TCS(reg);
+}
+
+static void
+miatoll_tcs_wr(uint32_t reg, uint32_t value)
+{
+	*(volatile uint32_t *)MIATOLL_TCS(reg) = value;
+}
+
+/* Up to three writes to RPMh through slot set 0, and the wait until they are done (the sequence of darwin.goodix.c) */
+static bool
+miatoll_rpmh_write(const uint32_t *address, const uint32_t *data, unsigned count)
+{
+	uint32_t irq_enable;
+	bool done = false;
+
+	lck_mtx_lock(&darwin_rsc_lock);
+	irq_enable = miatoll_tcs_rd(0x00);
+	for (int i = 0; miatoll_tcs_rd(0x18) == 0; i++) {              /* the slot set idle */
+		if (i > 2000) {
+			lck_mtx_unlock(&darwin_rsc_lock);
+			tell("wifi: RPMh: the command slots stay busy\n");
+			return false;
+		}
+		delay_for_interval(100, NSEC_PER_USEC);
+	}
+	miatoll_tcs_wr(0x14, miatoll_tcs_rd(0x14) & ~(1u << 24));      /* trigger off, then enable off */
+	miatoll_tcs_wr(0x14, miatoll_tcs_rd(0x14) & ~(1u << 16));
+	miatoll_tcs_wr(0x08, 1);
+	for (unsigned i = 0; i < count; i++) {
+		miatoll_tcs_wr(0x30 + 20 * i, 0x10008 | 0x100);         /* a 4-byte write, with a response */
+		miatoll_tcs_wr(0x34 + 20 * i, address[i]);
+		miatoll_tcs_wr(0x38 + 20 * i, data[i]);
+	}
+	miatoll_tcs_wr(0x10, (1u << count) - 1);
+	miatoll_tcs_wr(0x1c, (1u << count) - 1);
+	miatoll_tcs_wr(0x00, irq_enable | 1);
+	miatoll_tcs_wr(0x14, 1u << 16);
+	miatoll_tcs_wr(0x14, 1u << 16 | 1u << 24);
+	for (int i = 0; i < 2000 && !done; i++) {
+		done = (miatoll_tcs_rd(0x04) & 1) != 0;
+		if (!done) {
+			delay_for_interval(100, NSEC_PER_USEC);
+		}
+	}
+	miatoll_tcs_wr(0x14, miatoll_tcs_rd(0x14) & ~(1u << 24));
+	miatoll_tcs_wr(0x14, miatoll_tcs_rd(0x14) & ~(1u << 16));
+	miatoll_tcs_wr(0x1c, 0);
+	miatoll_tcs_wr(0x10, 0);
+	miatoll_tcs_wr(0x08, 1);
+	miatoll_tcs_wr(0x00, irq_enable);
+	lck_mtx_unlock(&darwin_rsc_lock);
+	return done;
+}
+
+static unsigned miatoll_rails_voted;           /* of the five, for darwin_wifi_note() */
+static bool miatoll_clock_voted;
+static uint64_t miatoll_up_us;                  /* when the radio was up (now_us()), 0: not yet */
+
+/*
+ * The radio's reference clock: upstream Linux's sc7180 tree gives the Wi-Fi node "cxo_ref_clk_pin", RPMh's RF clock 2
+ * ("rfclka2", a VRM-type clock: clk-rpmh.c writes 1 at its address + 4 to have it on). Android's tree names no clock for
+ * icnss -- there the modem keeps it -- so it is voted for here as well, for when the modem lets go of it.
+ */
+static bool
+miatoll_clock_on(void)
+{
+	const struct cmd_db_entry *entry = rpmh_resource("rfclka2", 0);
+	uint32_t base = entry != NULL ? entry->address : 0;
+	uint32_t address[1] = { base + VRM_ENABLE };
+	uint32_t data[1] = { 1 };
+
+	if (base == 0 || (base >> 16 & 0xf) != 4) {
+		tell("wifi: RPMh: no clock \"rfclka2\" (address %#x): the radio's reference clock not voted for\n", base);
+		return false;
+	}
+	if (!miatoll_rpmh_write(address, data, 1)) {
+		tell("wifi: RPMh: the vote for the radio's reference clock (rfclka2) was not answered\n");
+		return false;
+	}
+	tell("wifi: RPMh: the radio's reference clock on (rfclka2 at %#x)\n", base);
+	return true;
+}
+
+/* For the end of a run, whatever it was (osfmk/arm64/loader_return.c): the radio's supplies, its clock, when it was up */
+void darwin_wifi_note(char *buffer, size_t size);
+extern uint32_t darwin_mpss_smp2p_bits(const char *name) __attribute__((weak));        /* (shared memory only: no lock) */
+
+void
+darwin_wifi_note(char *buffer, size_t size)
+{
+	uint64_t now = now_us();
+	uint32_t wlan = ~0u, modem = ~0u;
+
+	if (!miatoll) {
+		buffer[0] = 0;
+		return;
+	}
+	if (darwin_mpss_smp2p_bits != NULL) {
+		wlan = darwin_mpss_smp2p_bits("wlan");
+		modem = darwin_mpss_smp2p_bits("slave-kernel");
+	}
+	snprintf(buffer, size, "wifi: at the end: %u of 5 supplies voted for, the reference clock %s; the radio %s%llu.%llu s before; "
+	    "the modem's SMP2P \"wlan\" %#x, \"slave-kernel\" %#x\n",
+	    miatoll_rails_voted, miatoll_clock_voted ? "voted for" : "NOT voted for",
+	    miatoll_up_us != 0 ? "up " : "not up yet; the system began ",
+	    (now - miatoll_up_us) / 1000000, (now - miatoll_up_us) / 100000 % 10, wlan, modem);
+}
+
+static bool
+miatoll_rails_on(void)
+{
+	static const struct {
+		const char *resource, *supply;
+		uint32_t millivolts;
+	} rails[] = {
+		{ "ldoa9",  "vdd-cx-mx (PM6150 L9)",    640 },
+		{ "ldoc1",  "vdd-1.8-xo (PM6150L L1)",  1800 },
+		{ "ldoc2",  "vdd-1.3-rfa (PM6150L L2)", 1304 },
+		{ "ldoc10", "vdd-3.3-ch0 (PM6150L L10)", 3000 },
+		{ "ldoc11", "vdd-3.3-ch1 (PM6150L L11)", 3000 },
+	};
+	uint32_t on = 1;
+	bool all = true;
+
+	PE_parse_boot_argn("wifi_rails", &on, sizeof(on));
+	if (on == 0) {
+		tell("wifi: the radio's supplies are left to the others' votes (wifi_rails=0)\n");
+		return true;
+	}
+	if (miatoll_rsc == 0) {
+		miatoll_rsc = ml_io_map(MIATOLL_RSC_PHYS, MIATOLL_RSC_SIZE);
+	}
+	for (unsigned i = 0; i < sizeof(rails) / sizeof(rails[0]); i++) {
+		const struct cmd_db_entry *entry = rpmh_resource(rails[i].resource, 0);
+		uint32_t base = entry != NULL ? entry->address : 0;
+		uint32_t address[3] = { base + VRM_VOLTAGE, base + VRM_ENABLE, base + VRM_MODE };
+		uint32_t data[3] = { rails[i].millivolts, 1, VRM_MODE_LDO_HPM };
+
+		/* (a regulator's address has 4 in bits 19:16: anything else is not one, and nothing is written to it) */
+		if (base == 0 || (base >> 16 & 0xf) != 4) {
+			tell("wifi: RPMh: no regulator \"%s\" (address %#x): %s not voted for\n", rails[i].resource, base,
+			    rails[i].supply);
+			all = false;
+			continue;
+		}
+		if (miatoll_rpmh_write(address, data, 3)) {
+			miatoll_rails_voted++;
+			tell("wifi: RPMh: %s on, %u mV, high-power mode (%s at %#x)\n", rails[i].supply, rails[i].millivolts,
+			    rails[i].resource, base);
+		} else {
+			tell("wifi: RPMh: the vote for %s (%s) was not answered\n", rails[i].supply, rails[i].resource);
+			all = false;
+		}
+	}
+	miatoll_clock_voted = miatoll_clock_on();
+	return all && miatoll_clock_voted;
+}
+
+static void
+miatoll_thread(__unused void *parameter, __unused wait_result_t result)
+{
+	uint64_t began = now_us();
+	const struct darwin_qrtr_ops *transport = darwin_mpss_qrtr();
+	int error;
+
+	step = 15;
+	if (transport == NULL) {
+		tell("wifi: the modem's QRTR is not there: the radio is not brought up\n");
+		whole_runs = false;
+		thread_terminate(current_thread());
+	}
+	if (!miatoll_rails_on()) {
+		tell("wifi: not every supply of the radio could be voted for: it is brought up all the same\n");
+	}
+	darwin_qmi_set_transport(transport);
+	tell("wifi: the modem's Wi-Fi firmware is ready: now the driver (ath10k)\n");
+	error = darwin_lx_start();
+	if (error == 0) {
+		miatoll_up_us = now_us();
+		tell("wifi: THE RADIO IS UP, %llu.%llu s after the firmware said it was ready\n", (now_us() - began) / 1000000,
+		    (now_us() - began) / 100000 % 10);
+		join_given(began);
+	} else {
+		tell("wifi: THE RADIO DID NOT COME UP: the driver's start returns %d, %llu s in. The last of what was said on the way:\n",
+		    error, (now_us() - began) / 1000000);
+		say_kept();
+	}
+	whole_runs = false;
+	thread_terminate(current_thread());
+}
+
+/* Called by the modem's driver when the Wi-Fi firmware has said it is ready: true if the driver is started on it. */
+bool
+darwin_wifi_modem_firmware_ready(void)
+{
+	thread_t thread;
+
+	if (!miatoll || whole_runs) {
+		return false;
+	}
+	whole_runs = true;
+	if (kernel_thread_start(miatoll_thread, NULL, &thread) != KERN_SUCCESS) {
+		whole_runs = false;
+		tell("wifi: no thread: the radio is not brought up\n");
+		return false;
+	}
+	thread_deallocate(thread);
+	return true;
+}
+
+static void
+miatoll_init(void)
+{
+	uint32_t modem = 0, loud = 1;
+
+	if (!PE_parse_boot_argn("modem", &modem, sizeof(modem)) || modem == 0) {
+		tell("wifi: on this phone the radio's firmware runs in the modem: wifi=1 wants modem=1 as well. No Wi-Fi\n");
+		return;
+	}
+	if (darwin_board()->smmu.apps == 0 || RADIO_STREAM == 0 || CMD_DB_PHYS == 0) {
+		tell("wifi: the SoC file does not say where the SMMU, the radio's stream and the command database are: no Wi-Fi\n");
+		return;
+	}
+	miatoll = whole = true;
+	apps_smmu.phys = darwin_board()->smmu.apps;
+	PE_parse_boot_argn("wifi_loud", &loud, sizeof(loud));
+	quiet = loud == 0;
+	pause_ms = watch_seconds = 0;
+	new_from = STEPS + 1;
+	darwin_lx_keep(MIATOLL_RADIO_MEMORY);
+	darwin_lx_net_early();
+	tell("wifi: the radio is brought up when the modem's Wi-Fi firmware says it is ready (wifi=1)\n");
+}
+
 /*
  * Called while the system starts, before there is a root file system. With wifi_step=N the start
  * waits until the steps are over (see darwin_adreno_init()); with wifi=1 it does not.
@@ -4166,6 +4550,10 @@ darwin_wifi_init(void)
 	}
 	if (last_step == 0 && on != 1) {
 		printf("wifi: wifi=%u is not understood: wifi=1 turns the radio on, wifi_step=N goes the first N steps of that\n", on);
+		return;
+	}
+	if (darwin_is_miatoll()) {
+		miatoll_init();
 		return;
 	}
 	if (!darwin_board_has(DARWIN_HAS_WIFI_WCN6750)) {

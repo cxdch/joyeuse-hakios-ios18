@@ -169,10 +169,18 @@ const uint8_t *darwin_image_file(const char *dir __unused, const char *name __un
 {
 	return NULL;
 }
+const uint8_t *darwin_firmware_pack_only(const char *begins __unused, const char *ends __unused, const char **name __unused,
+    uint64_t *size __unused, unsigned *count __unused)
+{
+	return NULL;
+}
 void darwin_lx_net_early(void) { }
 int darwin_lx_prepare(void) { return 0; }
 int darwin_lx_start(void) { return ENXIO; }
 void darwin_lx_stop(void) { }
+void darwin_lx_keep(unsigned long size __unused) { }
+bool darwin_mpss_soc_serial(uint32_t *serial __unused) { return false; }
+const struct darwin_qrtr_ops *darwin_mpss_qrtr(void) { return NULL; }
 struct darwin_qrtr_ops;
 void darwin_qmi_set_transport(const struct darwin_qrtr_ops *ops __unused) { }
 struct darwin_sta_join;

@@ -79,6 +79,7 @@
 #include <vm/vm_kern_xnu.h>  /* xnu-12377: the KMA flags and kmem_alloc moved to the internal header */
 #include <sys/board/input.h>
 #include "board.h"
+#include "miatoll.h"
 #include "cache.h"
 #include <sys/board/ipa.h>
 #include <sys/board/nas.h>
@@ -102,6 +103,9 @@ extern lck_mtx_t darwin_smem_alloc_lock;
 extern lck_mtx_t darwin_rsc_lock;            /* RPMh's sequencer, shared with the other DSP's driver */
 
 static LCK_GRP_DECLARE(mpss_lock_group, "darwin-mpss");
+#if defined(__arm64__) || defined(__aarch64__)
+static LCK_MTX_DECLARE(darwin_scm_lock, &mpss_lock_group);      /* one call of ours into TrustZone at a time */
+#endif
 
 /* the modem's file systems, served from here (rmtfs, below) */
 static bool rmtfs_buffer_make(void);
@@ -627,6 +631,34 @@ show_crash_reason(void)
 	}
 }
 
+/*
+ * For the Wi-Fi (board/lx.c, lx_os_radio_gone(); darwin.wifi.c): the value of one of the modem's SMP2P entries -- "wlan"
+ * (dt: qcom,smp2p-wlan-1-in of qcom,smp2p-modem, which qcom,icnss@18800000 takes as bit 0 "force-fatal-error" and bit 1
+ * "early-crash-ind"), "slave-kernel" (bit 0: the modem's own fatal error). ~0u: no such entry, or no SMP2P item yet. Shared
+ * memory read and nothing else -- no lock, no sleep: the radio's poller asks every millisecond, and the end of a run too.
+ */
+uint32_t darwin_mpss_smp2p_bits(const char *name);
+void darwin_mpss_show_crash_reason(void);
+
+uint32_t
+darwin_mpss_smp2p_bits(const char *name)
+{
+	struct smp2p words;
+	int entry;
+
+	if (!dsp_words(&words)) {
+		return ~0u;
+	}
+	entry = smp2p_entry(&words, name);
+	return entry < 0 ? ~0u : words.entry[entry].value;
+}
+
+void
+darwin_mpss_show_crash_reason(void)
+{
+	show_crash_reason();
+}
+
 /* ---- the doorbells, and the mailbox to the always-on processor (board/wifi.c, steps 2 and 7) ------ */
 
 #define QMP_MAGIC               0x00
@@ -661,6 +693,53 @@ static struct block aoss = { "mailbox", 0x0c300000, 0x400 };
 
 static struct block ipcc = { "ipcc", 0x00408000, 0x1000 };
 
+/*
+ * miatoll (SM7125) has no IPCC. A doorbell there is a bit of one register of the APCS global block (dt:
+ * mailbox@17C00000, qcom,atoll-apcs-hmss-global, IPC at 0xc): bit 0 the always-on processor (qcom,qmp-aop's
+ * irq-reg-base and irq-mask), bits 12 and 14 the modem's GLINK and SMP2P (dt: the mboxes of qcom,glink/modem and
+ * qcom,smp2p-modem). The modem's own rings come as interrupts nobody here takes: nothing is heard of them
+ * (heard() is "nobody"), and the steps look at the shared memory for what the modem has done, as they do anyway.
+ */
+#define APCS_IPC                0x0c
+static struct block apcs = { "apcs", 0x17c00000, 0x1000 };
+static bool bells_apcs;                 /* miatoll: set where the SoC base is checked */
+
+static void
+ring(uint32_t whom)
+{
+	if (bells_apcs) {
+		unsigned bit = whom >> 16 == IPCC_AOP ? 0 : (whom & 0xffff) == IPCC_GLINK ? 12 : 14;
+
+		wr(apcs.base + APCS_IPC, 1u << bit);
+	} else {
+		wr(ipcc.base + IPCC_SEND, whom);
+	}
+}
+
+static void need(struct block *b);
+static void put(struct block *b, const char *name, uint32_t offset, uint32_t value);
+
+static void
+need_bells(void)
+{
+	need(bells_apcs ? &apcs : &ipcc);
+}
+
+static uint32_t
+heard(void)
+{
+	return bells_apcs ? IPCC_NOBODY : rd(ipcc.base + IPCC_RECEIVED);
+}
+
+/* IPCC's enabling, disabling and clearing of a signal: there is nothing of the kind with the APCS register */
+static void
+bell_set(const char *name, uint32_t offset, uint32_t value)
+{
+	if (!bells_apcs) {
+		put(&ipcc, name, offset, value);
+	}
+}
+
 static struct {
 	uint32_t glink, smp2p, said;
 	uint64_t since;
@@ -675,7 +754,7 @@ static void
 doorbells(void)
 {
 	for (unsigned i = 0; i < 8; i++) {
-		uint32_t who = rd(ipcc.base + IPCC_RECEIVED);
+		uint32_t who = heard();
 
 		if (who == IPCC_NOBODY || who >> 16 != IPCC_MPSS) {
 			return;
@@ -710,7 +789,7 @@ mailbox_wait(uint32_t offset, uint32_t value, uint32_t ms)
 static void
 ring_aop(void)
 {
-	wr(ipcc.base + IPCC_SEND, IPCC_AOP << 16 | 0);
+	ring(IPCC_AOP << 16 | 0);
 }
 
 /* Linux's qmp_open(), as board/wifi.c does it; what is done already is found done. Under the mailbox's lock. */
@@ -720,7 +799,7 @@ mailbox_open(void)
 	uint32_t box, size;
 
 	need(&aoss);
-	need(&ipcc);
+	need_bells();
 	if (get(&aoss, "magic", QMP_MAGIC) != QMP_MAGIC_VALUE || get(&aoss, "version", QMP_VERSION) != 1) {
 		printf("mpss: %u: not a mailbox this knows\n", step);
 		return false;
@@ -873,6 +952,19 @@ rail_position(const char *name, uint32_t level, uint32_t *address)
 	char id[8] = { 0 };
 
 	if (cmd_db == NULL) {
+		if (bells_apcs) {
+			/* miatoll: the boot loader leaves the database's address in the AOP's message RAM (dt: qcom,cmd-db@c3f000c) */
+			vm_offset_t at = ml_io_map(0x0c3f0000, 0x1000);
+			/* (two words: the database's address and its size, as Android's cmd-db.c reads them) */
+			uint32_t where = rd(at + 0xc), size = rd(at + 0x10);
+
+			ml_io_unmap(at, 0x1000);
+			printf("mpss: %u: the command database is at %#x, %#x bytes (the AOP says)\n", step, where, size);
+			if (where == 0 || size == 0) {
+				return -1;
+			}
+			cmd_db_phys = where;
+		}
 		cmd_db = (const struct cmd_db_header *)ml_io_map_unmappable(cmd_db_phys, CMD_DB_SIZE, VM_WIMG_WCOMB);
 	}
 	if (!(cmd_db->magic[0] == 0xdb && cmd_db->magic[1] == 0x30 && cmd_db->magic[2] == 0x03 && cmd_db->magic[3] == 0x0c)) {
@@ -1092,8 +1184,8 @@ step_survey(void)
 	    smem_item(ITEM_SMP2P_OURS, &size) ? "there" : "not there", smem_item(478, &size) ? "there" : "NOT THERE",
 	    smem_item(479, &size) ? "there" : "NOT THERE", smem_item(480, &size) ? "there" : "not there (the DSP makes it)");
 	show_crash_reason();
-	need(&ipcc);
-	printf("mpss: %u: the doorbells say %#x\n", step, rd(ipcc.base + IPCC_RECEIVED));
+	need_bells();
+	printf("mpss: %u: the doorbells say %#x\n", step, heard());
 	return smem_partition(SMEM_US, SMEM_MPSS, &size, &size) != 0;
 }
 
@@ -1101,7 +1193,8 @@ step_survey(void)
 
 #define MPSS_MEMORY_DEFAULT     0x8b800000u   /* dt: reserved-memory mpss@..., memory-region of qcom,mss */
 static uint32_t mpss_memory = MPSS_MEMORY_DEFAULT;
-#define MPSS_MEMORY_SIZE        0x0f600000u
+#define MPSS_MEMORY_SIZE_DEFAULT 0x0f600000u
+static uint32_t mpss_memory_size = MPSS_MEMORY_SIZE_DEFAULT;
 #define PAS_MPSS_DEFAULT        4               /* dt: qcom,pas-id of qcom,mss */
 static uint32_t pas_mpss = PAS_MPSS_DEFAULT;
 
@@ -1132,7 +1225,7 @@ root_file(const char *name, uint64_t *size)
 	VATTR_INIT(&attributes);
 	VATTR_WANTED(&attributes, va_data_size);
 	if (vnode_getattr(vnode, &attributes, context) != 0 || attributes.va_data_size == 0 ||
-	    attributes.va_data_size > MPSS_MEMORY_SIZE) {
+	    attributes.va_data_size > mpss_memory_size) {
 		vnode_put(vnode);
 		return NULL;
 	}
@@ -1265,7 +1358,7 @@ step_firmware(void)
 			continue;
 		}
 		if (segment.paddr < mpss_memory || segment.file_size > segment.memory_size ||
-		    (uint64_t)segment.paddr + segment.memory_size > (uint64_t)mpss_memory + MPSS_MEMORY_SIZE) {
+		    (uint64_t)segment.paddr + segment.memory_size > (uint64_t)mpss_memory + mpss_memory_size) {
 			printf("mpss: %u: segment %u (%#x, %#x bytes) is not within the DSP's memory\n", step, i, segment.paddr,
 			    segment.memory_size);
 			goto fail;
@@ -1304,7 +1397,7 @@ step_firmware(void)
 	image.size = ((highest + 0xfff) & ~0xfffu) - mpss_memory;
 	printf("mpss: %u: the image is whole (%s): a header of %llu bytes (%u of hashes), %u segments, %llu bytes of files, %#x "
 	    "bytes of the DSP's %#x from %#x\n", step, image.header_ours != 0 ? "from /fw on the root" : "from the small image", size, hashes,
-	    image.segments, files, image.size, MPSS_MEMORY_SIZE, mpss_memory);
+	    image.segments, files, image.size, mpss_memory_size, mpss_memory);
 	announce("read the modem's four file systems from the phone's storage into memory of ours (rmtfs below)");
 	{
 		unsigned loaded = rmtfs_load();
@@ -1347,6 +1440,7 @@ step_mailbox(void)
 #define SCM_THREE_VALUES        3
 #define SCM_VALUE_AND_BUFFER    (2 | 2 << 6)
 #define SCM_INTERRUPTED         1
+#define SCM_RESUMES_MOST        (1u << 20)              /* (against a TrustZone that never finishes; board/scm.h) */
 
 static LCK_MTX_DECLARE(dsp_lock, &mpss_lock_group);     /* the DSP being started or stopped */
 static bool rails_asked;                /* our request for its rails stands (until it asks for its own, or is shut down) */
@@ -1366,7 +1460,13 @@ scm(const char *what, uint64_t function, uint64_t arguments, uint64_t first, uin
 	    second, third);
 	snprintf(last_write, sizeof(last_write), "step %u asked TrustZone %#llx(%#llx, %#llx)", step, function, first, second);
 #if defined(__arm64__) || defined(__aarch64__)            /* (a host test has no TrustZone: never answered, as below) */
-	for (int i = 0; i < 100; i++) {
+	/*
+	 * Resumed for as long as TrustZone says the call was interrupted, as Linux does (qcom_scm-smc.c): a long call (the
+	 * memory of a DSP set up) is interrupted by every interrupt that comes, and late in a boot there are many; given up
+	 * after a hundred, it was left half way in TrustZone, and the next call stopped the phone dead (miatoll, 30 October).
+	 */
+	lck_mtx_lock(&darwin_scm_lock);
+	for (uint64_t i = 0; i < SCM_RESUMES_MOST; i++) {
 		register uint64_t x0 __asm__("x0") = i == 0 ? function : SCM_INTERRUPTED;
 		register uint64_t x1 __asm__("x1") = arguments;
 		register uint64_t x2 __asm__("x2") = first;
@@ -1380,11 +1480,13 @@ scm(const char *what, uint64_t function, uint64_t arguments, uint64_t first, uin
 		    "+r" (x7) : : "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
 		session = x6;
 		if (x0 != SCM_INTERRUPTED) {
-			printf("mpss: %u: TrustZone returns %d, answer %#llx\n", step, (int32_t)x0, x1);
+			printf("mpss: %u: TrustZone returns %d, answer %#llx (%llu times resumed)\n", step, (int32_t)x0, x1, i);
 			*answer = x1;
+			lck_mtx_unlock(&darwin_scm_lock);
 			return (int32_t)x0;
 		}
 	}
+	lck_mtx_unlock(&darwin_scm_lock);
 #else
 	(void)arguments, (void)fourth, (void)session;
 #endif
@@ -1428,7 +1530,7 @@ dsp_listen(const struct smp2p *theirs)
 		    step, theirs->flags, smp2p_restart_acked);
 		smem_poke(our_item + SMP2P_AT_FLAGS, (ours.flags & ~SMP2P_RESTART_ACK) | (smp2p_restart_acked ? SMP2P_RESTART_ACK : 0));
 		settle();
-		wr(ipcc.base + IPCC_SEND, IPCC_MPSS << 16 | IPCC_SMP2P);
+		ring(IPCC_MPSS << 16 | IPCC_SMP2P);
 	}
 }
 
@@ -1459,14 +1561,14 @@ dsp_ask_to_stop(uint32_t bound_ms)
 		printf("mpss: %u: the DSP is not asked to stop first: its entry says %#x, not \"up\"\n", step, state);
 		return false;
 	}
-	need(&ipcc);
+	need_bells();
 	value_at = at + SMP2P_AT_VALUE((uint32_t)entry);
 	printf("mpss: %u: about to ask the DSP to stop: bit 0 of our entry \"%s\" at %#x, and its SMP2P doorbell\n", step,
 	    OUR_ENTRY_STOP, smem_phys + value_at);
 	snprintf(last_write, sizeof(last_write), "step %u asked the modem to stop", step);
 	smem_poke(value_at, ours.entry[entry].value | DSP_STOP);
 	settle();
-	wr(ipcc.base + IPCC_SEND, IPCC_MPSS << 16 | IPCC_SMP2P);
+	ring(IPCC_MPSS << 16 | IPCC_SMP2P);
 	asked = now = now_us();
 	while (now - asked < bound_ms * 1000ull) {
 		if (dsp_words(&theirs) && (dsp_state(&theirs) & (DSP_STOP_ACK | DSP_FATAL))) {
@@ -1481,7 +1583,7 @@ dsp_ask_to_stop(uint32_t bound_ms)
 	    (now - asked) % 1000, state);
 	smem_poke(value_at, ours.entry[entry].value & ~DSP_STOP);
 	settle();
-	wr(ipcc.base + IPCC_SEND, IPCC_MPSS << 16 | IPCC_SMP2P);
+	ring(IPCC_MPSS << 16 | IPCC_SMP2P);
 	return (state & DSP_STOP_ACK) != 0;
 }
 
@@ -1513,8 +1615,10 @@ dsp_shutdown(const char *why)
 	if (!leaving) {
 		rmtfs_share(false);
 	}
-	need(&ipcc);
-	wr(ipcc.base + IPCC_DISABLE, IPCC_MPSS << 16 | IPCC_SMP2P);
+	need_bells();
+	if (!bells_apcs) {
+		wr(ipcc.base + IPCC_DISABLE, IPCC_MPSS << 16 | IPCC_SMP2P);
+	}
 	doorbells();
 	dsp_started = false;
 	mailbox_send("{class: image, res: load_state, name: modem, val: off}");
@@ -1569,12 +1673,12 @@ step_header(void)
 	printf("mpss: %u: TRUSTZONE ACCEPTS THE MODEM'S SIGNATURE FROM THIS KERNEL\n", step);
 
 	announce("tell TrustZone where the image will be: the whole of the modem's memory, as Linux does");
-	result = scm("where the image will be", SCM_PAS_MEM_SETUP, SCM_THREE_VALUES, pas_mpss, mpss_memory, MPSS_MEMORY_SIZE, 0, &answer);
+	result = scm("where the image will be", SCM_PAS_MEM_SETUP, SCM_THREE_VALUES, pas_mpss, mpss_memory, mpss_memory_size, 0, &answer);
 	if (result != 0 || answer != 0) {
 		printf("mpss: %u: TRUSTZONE DOES NOT TAKE THE PLACE: the call returns %d, its answer is %#llx\n", step, result, answer);
 		return false;
 	}
-	printf("mpss: %u: TrustZone takes the place: %#x bytes at %#x (the image takes %#x of them)\n", step, MPSS_MEMORY_SIZE, mpss_memory,
+	printf("mpss: %u: TrustZone takes the place: %#x bytes at %#x (the image takes %#x of them)\n", step, mpss_memory_size, mpss_memory,
 	    image.size);
 	return true;
 }
@@ -1632,37 +1736,53 @@ segment_check(volatile uint8_t *dsp_memory, unsigned s)
 	return wrong;
 }
 
+/*
+ * Each segment through a mapping of its own pages, not the whole of the modem's memory at once: on miatoll the
+ * memory is 132 MB, and the phone stopped (all of it, at once) while the image went into one mapping of it, the
+ * second time the modem was started (29 October). The first word of each segment is said before it is written,
+ * aloud with modem_pause, so that the log read over the cable shows the last thing tried.
+ */
 static bool
 step_image(void)
 {
-	volatile uint8_t *dsp_memory;
 	uint64_t written = 0, cleared = 0, wrong = 0, began;
 
 	if (image.segments == 0) {
 		return false;
 	}
-	announce("put the image's segments into the modem's memory (0x8b800000, 246 MB: memory of nobody's until TrustZone starts "
-	    "the modem), with zeroes where a segment is longer than its file, and read them back");
-	dsp_memory = (volatile uint8_t *)ml_io_map_unmappable(mpss_memory, image.size, VM_WIMG_WCOMB);
-	if (dsp_memory == NULL) {
-		printf("mpss: %u: the modem's memory cannot be mapped (%#x bytes)\n", step, image.size);
-		return false;
-	}
+	announce("put the image's segments into the modem's memory (memory of nobody's until TrustZone starts the modem), each "
+	    "through a mapping of its own, with zeroes where a segment is longer than its file, and read them back");
 	snprintf(last_write, sizeof(last_write), "step %u wrote the image at %#x", step, mpss_memory);
 	began = now_us();
 	for (unsigned s = 0; s < image.segments; s++) {
-		segment_put(dsp_memory, s);
+		uint32_t at = image.segment[s].at, first = at & ~0x3fffu, size = image.segment[s].memory_size;
+		uint32_t span = ((at + size + 0x3fffu) & ~0x3fffu) - first;
+		volatile uint8_t *window = (volatile uint8_t *)ml_io_map_unmappable(mpss_memory + first, span, VM_WIMG_WCOMB);
+		uint64_t bad;
+
+		if (window == NULL) {
+			printf("mpss: %u: segment %u: %#x bytes at %#x cannot be mapped\n", step, s, span, mpss_memory + first);
+			return false;
+		}
+		if (s == 0 || s + 1 == image.segments || pause_ms != 0) {
+			tell("mpss: %u: segment %u of %u: %#x bytes at %#x (%#x of them from the file), about to be written\n", step, s,
+			    image.segments, size, mpss_memory + at, image.segment[s].file_size);
+			hold();
+		}
+		/* (segment_put() and segment_check() write at `at' from their base: the window begins `first' into the memory) */
+		segment_put(window - first, s);
+		settle();
+		bad = segment_check(window - first, s);
+		wrong += bad;
 		written += image.segment[s].file_size;
-		cleared += image.segment[s].memory_size - image.segment[s].file_size;
-	}
-	settle();
-	for (unsigned s = 0; s < image.segments; s++) {
-		wrong += segment_check(dsp_memory, s);
+		cleared += size - image.segment[s].file_size;
+		ml_io_unmap((vm_offset_t)window, span);
+		if (bad != 0) {
+			printf("mpss: %u: segment %u reads back differently in %llu words or bytes\n", step, s, bad);
+		}
 	}
 	printf("mpss: %u: %u segments, %llu bytes written and %llu cleared in %llu ms; read back, %llu words or bytes differ\n", step,
 	    image.segments, written, cleared, (now_us() - began) / 1000, wrong);
-	settle();
-	ml_io_unmap((vm_offset_t)dsp_memory, image.size);
 	image_written = wrong == 0;
 	image_forget();                         /* (it is in the modem's memory now: what was read of the root, given back) */
 	return image_written;
@@ -1809,8 +1929,8 @@ step_our_item(void)
 	smem_poke(our_item + SMP2P_AT_VERSION, SMP2P_RESTART_ACKS << 8 | SMP2P_VERSION);
 	settle();
 	smp2p_agreed = smp2p_restart_acks = smp2p_restart_acked = false;
-	need(&ipcc);
-	wr(ipcc.base + IPCC_SEND, IPCC_MPSS << 16 | IPCC_SMP2P);
+	need_bells();
+	ring(IPCC_MPSS << 16 | IPCC_SMP2P);
 	if (!smem_peek(our_item, &ours, sizeof(ours)) || ours.magic != SMP2P_MAGIC || smp2p_entry(&ours, OUR_ENTRY_STOP) < 0) {
 		printf("mpss: %u: OUR ITEM DOES NOT READ BACK AS WRITTEN\n", step);
 		return false;
@@ -1826,7 +1946,11 @@ step_our_item(void)
 	 * (modem_ipa_item=0: not; our SMMU context maps all of DDR, so the item needs no mapping of its own).
 	 */
 	{
-		uint32_t ipa_item = 497, ipa_size = 0;
+		/*
+		 * (not on miatoll: its device tree has no qcom,ipa-q6-smem-size, Android's IPA 4.2 driver makes no such item, and
+		 * the modem allocates it itself -- it gave up when it found ours there: "ipa_ipfltr.c:441: IPA_SMEM_ALLOC_EX failed")
+		 */
+		uint32_t ipa_item = bells_apcs ? 0 : 497, ipa_size = 0;
 
 		PE_parse_boot_argn("modem_ipa_item", &ipa_item, sizeof(ipa_item));
 		if (ipa_item != 0) {
@@ -2528,16 +2652,16 @@ step_start(void)
 	have = dsp_words(&last);
 	announce("listen for the modem's doorbells, ask RPMh for its rails, tell the always-on processor that its image is "
 	    "loaded, and ask TrustZone to authenticate the image and let the DSP out of reset");
-	need(&ipcc);
-	for (unsigned i = 0; i < 8 && (rang = rd(ipcc.base + IPCC_RECEIVED)) != IPCC_NOBODY && rang >> 16 == IPCC_MPSS; i++) {
-		put(&ipcc, "heard", IPCC_CLEAR, rang);
+	need_bells();
+	for (unsigned i = 0; i < 8 && (rang = heard()) != IPCC_NOBODY && rang >> 16 == IPCC_MPSS; i++) {
+		bell_set("heard", IPCC_CLEAR, rang);
 	}
-	put(&ipcc, "listened for", IPCC_ENABLE, IPCC_MPSS << 16 | IPCC_SMP2P);
-	put(&ipcc, "listened for", IPCC_ENABLE, IPCC_MPSS << 16 | IPCC_GLINK);
+	bell_set("listened for", IPCC_ENABLE, IPCC_MPSS << 16 | IPCC_SMP2P);
+	bell_set("listened for", IPCC_ENABLE, IPCC_MPSS << 16 | IPCC_GLINK);
 	bzero(&doorbell, sizeof(doorbell));
 	lck_mtx_lock(&dsp_lock);
 	{
-		uint32_t ipa_fw = 1;
+		uint32_t ipa_fw = bells_apcs ? 0 : 1;      /* miatoll's IPA 4.2 is not the first phone's */
 
 		PE_parse_boot_argn("modem_ipa_fw", &ipa_fw, sizeof(ipa_fw));
 		ipa_loaded = ipa_fw != 0 && ipa_firmware_load();
@@ -2547,13 +2671,28 @@ step_start(void)
 	} else if (!rmtfs_buffer_make() || !rmtfs_share(true)) {
 		printf("mpss: %u: THE MODEM GETS NO BUFFER FOR ITS FILES: it is started all the same, and will offer little\n", step);
 	}
-	if (!rails(384)) {
-		lck_mtx_unlock(&dsp_lock);
-		return false;
+	/* modem_rails=0: the modem started without our request for its rails (the audio DSP's stopped the phone there, miatoll) */
+	{
+		/*
+		 * (on miatoll not asked for unless modem_rails=1: its DSPs ask for their own power at once, bit 2 of "slave-kernel"
+		 * 25 to 160 ms after the start, and our request stopped the phone dead at its first time; 30 October)
+		 */
+		uint32_t want = bells_apcs ? 0 : 1;
+
+		PE_parse_boot_argn("modem_rails", &want, sizeof(want));
+		if (want == 0) {
+			printf("mpss: %u: the rails are not asked for (modem_rails=0)\n", step);
+		} else if (!rails(384)) {
+			lck_mtx_unlock(&dsp_lock);
+			return false;
+		} else {
+			rails_asked = true;
+		}
 	}
-	rails_asked = true;
 	if (!mailbox_send("{class: image, res: load_state, name: modem, val: on}")) {
-		rails(0);
+		if (rails_asked) {
+			rails(0);
+		}
 		rails_asked = false;
 		lck_mtx_unlock(&dsp_lock);
 		return false;
@@ -2566,7 +2705,9 @@ step_start(void)
 		printf("mpss: %u: TRUSTZONE DOES NOT START THE MODEM: the call returns %d, its answer is %#llx\n", step, result,
 		    answer);
 		mailbox_send("{class: image, res: load_state, name: modem, val: off}");
-		rails(0);
+		if (rails_asked) {
+			rails(0);
+		}
 		rails_asked = false;
 		lck_mtx_unlock(&dsp_lock);
 		return false;
@@ -2841,7 +2982,7 @@ glink_put(const void *first, uint32_t first_length, const void *second, uint32_t
 	settle();
 	smem_poke(glink.descriptor + GLINK_OUR_HEAD, (head + padded) % glink.ours_size);
 	settle();
-	wr(ipcc.base + IPCC_SEND, IPCC_MPSS << 16 | IPCC_GLINK);
+	ring(IPCC_MPSS << 16 | IPCC_GLINK);
 	glink.said++;
 	return true;
 }
@@ -3155,7 +3296,7 @@ glink_pump(void)
 		}
 		case GLINK_READ_NOTIFY:
 			glink_advance(length);
-			wr(ipcc.base + IPCC_SEND, IPCC_MPSS << 16 | IPCC_GLINK);
+			ring(IPCC_MPSS << 16 | IPCC_GLINK);
 			break;
 		case GLINK_CLOSE:
 			glink_advance(length);
@@ -3656,6 +3797,34 @@ qrtr_close(struct darwin_qrtr_port *port)
 
 static const struct darwin_qrtr_ops qrtr_ops = { .open = qrtr_open, .send = qrtr_send, .lookup = qrtr_lookup, .close = qrtr_close };
 
+/*
+ * The SoC's serial number (SMEM item 137, "socinfo", from its version 0.10 on: the word at 96), which miatoll's radio
+ * makes its address of when the kernel is given none (drivers/wifi/darwin.wifi.c). The item is in the global
+ * partition, or with an older SMEM in the table of the global heap (Linux's smem.c: qcom_smem_get_global()). False if
+ * there is none to read.
+ */
+#define ITEM_SOCINFO            137
+#define SMEM_LEGACY_TOC         204             /* the global heap's table: after proc_comm[4], version[32] and 3 words */
+
+bool
+darwin_mpss_soc_serial(uint32_t *serial)
+{
+	struct {
+		uint32_t allocated, offset, size, aux_base;
+	} entry;
+	uint32_t size = 0, at = smem_item(ITEM_SOCINFO, &size), format = 0;
+
+	if (at == 0 && smem_peek(SMEM_LEGACY_TOC + 16 * ITEM_SOCINFO, &entry, sizeof(entry)) && entry.allocated != 0 &&
+	    (entry.aux_base & ~3u) == 0) {
+		at = entry.offset;
+		size = entry.size;
+	}
+	if (at == 0 || size < 100 || !smem_peek(at, &format, 4) || format < 10 || !smem_peek(at + 96, serial, 4)) {
+		return false;
+	}
+	return *serial != 0;
+}
+
 /* The modem's QRTR for the rest of the kernel: NULL until the link is up (sys/board/qrtr.h). */
 const struct darwin_qrtr_ops *
 darwin_mpss_qrtr(void)
@@ -3815,6 +3984,20 @@ static struct {
 static struct darwin_qrtr_port *rmtfs_port;
 static vm_offset_t rmtfs_buffer;                /* the buffer, as this kernel sees it; 0: none yet */
 static volatile uint8_t *rmtfs_window;          /* ... and the uncached one it is used through */
+static bool rmtfs_cached;                       /* miatoll: the window is this kernel's own cached memory (rmtfs_sync()) */
+
+/* The window's bytes [at, at + bytes) written back and thrown out of the caches: the modem sees what we wrote, we what it wrote */
+static void
+rmtfs_sync(uint64_t at, uint64_t bytes)
+{
+	if (!rmtfs_cached || rmtfs_window == NULL) {
+		return;
+	}
+	for (vm_offset_t line = ((vm_offset_t)rmtfs_window + at) & ~63ul; line < (vm_offset_t)rmtfs_window + at + bytes; line += 64) {
+		__asm__ volatile ("dc civac, %0" : : "r" (line));
+	}
+	__asm__ volatile ("dsb sy" ::: "memory");
+}
 static uint64_t rmtfs_buffer_pa;
 static bool rmtfs_shared;                       /* the modem has been let into it */
 
@@ -3870,7 +4053,13 @@ rmtfs_buffer_make(void)
 	if (rmtfs_window != NULL) {
 		return true;
 	}
-	rmtfs_buffer_pa = RMTFS_BUFFER_PA_DEFAULT;
+	/*
+	 * miatoll: free RAM below 4 GB that this kernel does not use (the firmware's memory map: 0x98b00000-0x9b800000, type 7;
+	 * the kernel's window begins at 0xb0000000), so the main OS's to give: the POCO's 0x9c700000 is inside this phone's
+	 * framebuffer, the compute DSP's region (0x8f300000) is not HLOS's (TrustZone said -2), memory of the kernel's own was
+	 * above 4 GB and the modem gives its addresses in 32 bits, and none below was left contiguous.
+	 */
+	rmtfs_buffer_pa = bells_apcs ? 0x9b000000ull : RMTFS_BUFFER_PA_DEFAULT;
 	PE_parse_boot_argn("modem_buffer", &rmtfs_buffer_pa, sizeof(rmtfs_buffer_pa));      /* (another region, to try) */
 	rmtfs_window = (volatile uint8_t *)ml_io_map_unmappable((vm_offset_t)rmtfs_buffer_pa, RMTFS_BUFFER_SIZE, VM_WIMG_WCOMB);
 	if (rmtfs_window == NULL) {
@@ -3881,9 +4070,10 @@ rmtfs_buffer_make(void)
 	for (uint32_t i = 0; i < RMTFS_BUFFER_SIZE; i += 8) {
 		*(volatile uint64_t *)(rmtfs_window + i) = 0;
 	}
+	rmtfs_sync(0, RMTFS_BUFFER_SIZE);
 	settle();
-	printf("mpss: %u: the modem's buffer: %u bytes at %#llx (the compute DSP's memory, unused here)\n", step, RMTFS_BUFFER_SIZE,
-	    rmtfs_buffer_pa);
+	printf("mpss: %u: the modem's buffer: %u bytes at %#llx%s\n", step, RMTFS_BUFFER_SIZE, rmtfs_buffer_pa,
+	    rmtfs_cached ? " (this kernel's own memory)" : "");
 	return true;
 }
 
@@ -3891,6 +4081,20 @@ rmtfs_buffer_make(void)
  * TrustZone asked to let the modem into the buffer (Linux's qcom_scm_assign_mem(): the memory, who
  * has it now, who is to have it and how), or, with `in` false, out of it again.
  */
+/*
+ * The navigation side among the buffer's owners: the POCO's device tree names it (qcom,vm-nav-path of the rmtfs buffer),
+ * miatoll's does not, and TrustZone refused the three-way share there (-2, 0x56; 30 October): on miatoll the modem alone.
+ * modem_no_nav=1 / =0 says otherwise.
+ */
+static bool
+no_nav(void)
+{
+	uint32_t value = bells_apcs ? 1 : 0;
+
+	PE_parse_boot_argn("modem_no_nav", &value, sizeof(value));
+	return value != 0;
+}
+
 static bool
 rmtfs_share(bool in)
 {
@@ -3930,12 +4134,12 @@ rmtfs_share(bool in)
 		page->destinations[1].permission = VM_PERM_RW;
 		page->destinations[2].vmid = VMID_NAV;
 		page->destinations[2].permission = VM_PERM_RW;
-		destinations = option("modem_no_nav") ? 2 : 3;
+		destinations = no_nav() ? 2 : 3;
 	} else {
 		page->sources[0] = VMID_HLOS;
 		page->sources[1] = VMID_MSS_MSA;
 		page->sources[2] = VMID_NAV;
-		sources = option("modem_no_nav") ? 2 : 3;
+		sources = no_nav() ? 2 : 3;
 		page->destinations[0].vmid = VMID_HLOS;
 		page->destinations[0].permission = VM_PERM_RW;
 		destinations = 1;
@@ -4128,6 +4332,7 @@ rmtfs_receive(__unused void *context, uint32_t node, uint32_t port, const void *
 				break;
 			}
 			if (write) {
+				rmtfs_sync(physical - rmtfs_buffer_pa, bytes);
 				for (uint64_t i = 0; i < bytes; i++) {
 					rmtfs_files[file].data[sector * RMTFS_SECTOR + i] = rmtfs_window[physical - rmtfs_buffer_pa + i];
 				}
@@ -4136,6 +4341,7 @@ rmtfs_receive(__unused void *context, uint32_t node, uint32_t port, const void *
 				for (uint64_t i = 0; i < bytes; i++) {
 					rmtfs_window[physical - rmtfs_buffer_pa + i] = rmtfs_files[file].data[sector * RMTFS_SECTOR + i];
 				}
+				rmtfs_sync(physical - rmtfs_buffer_pa, bytes);
 				rmtfs_sectors_read += sectors;
 			}
 		}
@@ -4878,7 +5084,7 @@ jsn_string(const char *from, const char *end, const char *key, char *out, size_t
 static void
 servreg_load(void)
 {
-	static const char *const files[] = { "modemr.jsn", "adspr.jsn", "adsps.jsn", "adspua.jsn", "battmgr.jsn", "cdspr.jsn", "wpssr.jsn" };
+	static const char *const files[] = { "modemr.jsn", "modemuw.jsn", "adspr.jsn", "adsps.jsn", "adspua.jsn", "battmgr.jsn", "cdspr.jsn", "wpssr.jsn" };
 
 	servreg_maps = 0;
 	for (unsigned f = 0; f < sizeof(files) / sizeof(files[0]); f++) {
@@ -5295,7 +5501,15 @@ ipa_client_server(__unused void *context, bool arrived, uint32_t service, __unus
 static bool
 ipa_qmi_start(void)
 {
-	if (option("modem_no_ipa_qmi")) {
+	/*
+	 * (on miatoll not unless modem_no_ipa_qmi=0: its IPA is v4.2, without the hashed tables and with another layout than
+	 * the v4.11 one sent below, and its modem gave up on what it was told: "ipa_qmi_server.c:418: IPA Assert:
+	 * (init_req->v4_hash_route_tbl_info_valid == 0) ..."; the IPA is not run there, and Wi-Fi does not need it)
+	 */
+	uint32_t off = bells_apcs ? 1 : 0;
+
+	PE_parse_boot_argn("modem_no_ipa_qmi", &off, sizeof(off));
+	if (off != 0) {
 		return false;
 	}
 	if (ipa_host_port == NULL) {
@@ -5325,6 +5539,442 @@ ipa_qmi_stop(void)
 	ipa_modem_node = ipa_modem_port = 0;
 }
 
+/* ---- the Wi-Fi firmware's service (WLFW), on miatoll, whose WCN3990 runs in the modem ----------------- */
+
+/*
+ * miatoll's Wi-Fi (a WCN3990) is driven by firmware the modem loads into its own Wi-Fi domain (msm/modem/wlan_pd, from
+ * wlanmdsp.mbn over TFTP), and that firmware offers QMI service 69 (WLFW) on the modem's node once it runs. Before the
+ * radio can be used, the host has an exchange with it, which Linux's ath10k makes in its qmi.c
+ * (ath10k_qmi_event_server_arrive() and ath10k_qmi_event_msa_ready()): it registers for the indications "firmware ready"
+ * and "MSA ready", says what the host can do, tells the firmware where its memory (the MSA, reserved-memory
+ * wlan_fw_region@93900000, 2 MB: dt qcom,wlan-msa-fixed-region) is and that it is ready -- miatoll's tree says
+ * qcom,hyp_disabled, so no TrustZone assignment of it --, asks what the chip and its board are, sends the board's data file,
+ * and reports the calibrations it has (none). The firmware then says "ready", and the radio's own driver (ath10k's
+ * snoc.c: the copy engines at 0x18800000) is what comes next. The messages are made here by hand from the layout of
+ * Linux's qmi_wlfw_v01.c (message ids, TLV numbers, field sizes); nothing of its text is in this file.
+ *
+ * wlfw=0: not done. It runs on a thread of its own, from when the modem's QRTR is up, and waits for the service.
+ */
+#define WLFW_SERVICE            69
+#define WLFW_IND_REGISTER       0x0020
+#define WLFW_FW_READY_IND       0x0021
+#define WLFW_CAP                0x0024
+#define WLFW_BDF_DOWNLOAD       0x0025
+#define WLFW_CAL_REPORT         0x0026
+#define WLFW_MSA_READY_IND      0x002b
+#define WLFW_MSA_INFO           0x002d
+#define WLFW_MSA_READY          0x002e
+#define WLFW_HOST_CAP           0x0034
+#define WLFW_WLAN_MODE          0x0022
+#define WLFW_WLAN_CFG           0x0023
+#define WLFW_MODE_MISSION       0
+#define WLFW_MODE_OFF           4
+
+/*
+ * The radio's copy engines as ath10k's snoc.c configures them for the WCN3990 (target_ce_config_wlan,
+ * target_service_to_ce_map_wlan, target_shadow_reg_cfg_map): numbers only. A pipe: its number, its direction (1 in, 2 out,
+ * 3 both, 4 the host's alone), entries, the largest transfer, flags (8: no interrupt). A service: its HTC id, direction, pipe.
+ * A shadow register: a copy engine and the offset of its write index (0x3c the source ring's, 0x40 the destination's).
+ */
+static const uint32_t wlfw_pipes[][5] = {
+	{ 0, 2, 32, 2048, 0 }, { 1, 1, 32, 2048, 0 }, { 2, 1, 64, 2048, 0 }, { 3, 2, 32, 2048, 0 }, { 4, 2, 256, 256, 8 },
+	{ 5, 2, 1024, 64, 8 }, { 6, 3, 32, 16384, 0 }, { 7, 4, 0, 0, 8 }, { 8, 1, 32, 2048, 0 }, { 9, 1, 32, 2048, 0 },
+	{ 10, 1, 32, 2048, 0 }, { 11, 1, 32, 2048, 0 },
+};
+static const uint32_t wlfw_services[][3] = {
+	{ 0x104, 2, 3 }, { 0x104, 1, 2 }, { 0x102, 2, 3 }, { 0x102, 1, 2 }, { 0x101, 2, 3 }, { 0x101, 1, 2 }, { 0x103, 2, 3 },
+	{ 0x103, 1, 2 }, { 0x100, 2, 3 }, { 0x100, 1, 2 }, { 0x001, 2, 0 }, { 0x001, 1, 2 }, { 0xfe00, 2, 0 }, { 0xfe00, 1, 2 },
+	{ 0x300, 2, 4 }, { 0x300, 1, 1 }, { 0xfe00, 2, 5 }, { 0x301, 1, 9 }, { 0x302, 1, 10 }, { 0x600, 1, 11 }, { 0, 0, 0 },
+};
+static const uint16_t wlfw_shadow[][2] = {
+	{ 0, 0x3c }, { 3, 0x3c }, { 4, 0x3c }, { 5, 0x3c }, { 7, 0x3c }, { 1, 0x40 }, { 2, 0x40 }, { 7, 0x40 }, { 8, 0x40 },
+	{ 9, 0x40 }, { 10, 0x40 }, { 11, 0x40 },
+};
+#define WLFW_CLIENT_ID          0x4b4e454cu     /* ath10k's ATH10K_QMI_CLIENT_ID: "LENK" */
+#define WLFW_MSA_PA             0x93900000ull
+#define WLFW_MSA_SIZE           0x00200000u
+#define WLFW_BDF_PIECE          6144            /* QMI_WLFW_MAX_DATA_SIZE_V01 */
+
+static struct darwin_qrtr_port *wlfw_port;
+static volatile uint32_t wlfw_node, wlfw_service_port;
+static volatile bool wlfw_there, wlfw_fw_ready, wlfw_msa_ready;
+static uint16_t wlfw_transaction;
+static uint8_t wlfw_answer[1024];
+static volatile uint32_t wlfw_answer_length;
+static volatile uint16_t wlfw_waiting;          /* the transaction an answer is waited for; 0: none */
+
+static void
+wlfw_receive(__unused void *context, uint32_t node, uint32_t port, const void *data, size_t length)
+{
+	const uint8_t *m = data;
+	uint16_t message;
+
+	if (length < 7 || node != wlfw_node || port != wlfw_service_port) {
+		return;
+	}
+	message = (uint16_t)(m[3] | m[4] << 8);
+	if (m[0] == QMI_INDICATION) {
+		if (message == WLFW_FW_READY_IND) {
+			wlfw_fw_ready = true;
+			printf("mpss: wlfw: THE WI-FI FIRMWARE SAYS IT IS READY\n");
+		} else if (message == WLFW_MSA_READY_IND) {
+			wlfw_msa_ready = true;
+			printf("mpss: wlfw: the firmware says its memory is ready\n");
+		} else {
+			printf("mpss: wlfw: an indication %#x, %u bytes\n", message, (unsigned)length);
+		}
+		return;
+	}
+	if (m[0] == QMI_RESPONSE && wlfw_waiting != 0 && (uint16_t)(m[1] | m[2] << 8) == wlfw_waiting) {
+		uint32_t n = length < sizeof(wlfw_answer) ? (uint32_t)length : (uint32_t)sizeof(wlfw_answer);
+
+		memcpy(wlfw_answer, m, n);
+		wlfw_answer_length = n;
+		darwin_barrier();
+		wlfw_waiting = 0;
+	}
+}
+
+static void
+wlfw_server(__unused void *context, bool arrived, uint32_t service, __unused uint32_t version, __unused uint32_t instance,
+    uint32_t node, uint32_t port)
+{
+	if (service != WLFW_SERVICE) {
+		return;
+	}
+	if (arrived) {
+		wlfw_node = node;
+		wlfw_service_port = port;
+		wlfw_there = true;
+	} else {
+		wlfw_there = false;
+		printf("mpss: wlfw: the Wi-Fi firmware's service has gone\n");
+	}
+}
+
+/* One request, its answer waited for (5 s); true if it came with result 0. The answer stays in wlfw_answer. */
+static bool
+wlfw_ask(const char *what, uint16_t message, const uint8_t *tlvs, uint32_t length)
+{
+	uint8_t *packet = kalloc_data(7 + length, Z_WAITOK | Z_ZERO);
+	uint16_t result = 1, error = 0, size = 0;
+	const uint8_t *value;
+	bool ok = false;
+
+	if (packet == NULL) {
+		return false;
+	}
+	wlfw_transaction = (uint16_t)(wlfw_transaction + 1 == 0 ? 1 : wlfw_transaction + 1);
+	packet[0] = QMI_REQUEST;
+	packet[1] = (uint8_t)wlfw_transaction;
+	packet[2] = (uint8_t)(wlfw_transaction >> 8);
+	packet[3] = (uint8_t)message;
+	packet[4] = (uint8_t)(message >> 8);
+	packet[5] = (uint8_t)length;
+	packet[6] = (uint8_t)(length >> 8);
+	if (length != 0) {
+		memcpy(packet + 7, tlvs, length);
+	}
+	wlfw_answer_length = 0;
+	wlfw_waiting = wlfw_transaction;
+	if (qrtr_send(wlfw_port, wlfw_node, wlfw_service_port, packet, 7 + length) != 0) {
+		wlfw_waiting = 0;
+		printf("mpss: wlfw: %s: NOT SENT\n", what);
+		kfree_data(packet, 7 + length);
+		return false;
+	}
+	kfree_data(packet, 7 + length);
+	for (unsigned ms = 0; ms < 5000 && wlfw_waiting != 0; ms++) {
+		sleep_ms(1);
+	}
+	if (wlfw_waiting != 0) {
+		wlfw_waiting = 0;
+		printf("mpss: wlfw: %s: NO ANSWER in 5 s\n", what);
+		return false;
+	}
+	value = qmi_tlv(wlfw_answer, wlfw_answer_length, 2, &size);
+	if (value != NULL && size == 4) {
+		result = (uint16_t)(value[0] | value[1] << 8);
+		error = (uint16_t)(value[2] | value[3] << 8);
+		ok = result == 0;
+	}
+	printf("mpss: wlfw: %s: %s (result %u, error %u)\n", what, ok ? "done" : "REFUSED", result, error);
+	return ok;
+}
+
+static unsigned
+wlfw_put_u8(uint8_t *at, uint8_t type, uint8_t value)
+{
+	at[0] = type;
+	at[1] = 1;
+	at[2] = 0;
+	at[3] = value;
+	return 4;
+}
+
+static void
+wlfw_thread(__unused void *parameter, __unused wait_result_t result)
+{
+	static uint8_t tlvs[64 + WLFW_BDF_PIECE];  /* (one thread: not on its stack) */
+	unsigned at;
+	uint32_t chip_id = 0xff, chip_family = 0, board_id = 0xff, soc_id = 0;
+	const uint8_t *value;
+	uint16_t size = 0;
+	char name[32];
+	const uint8_t *board = NULL;
+	uint64_t board_size = 0;
+
+	/* the modem's QRTR, then the service: as long as it takes (the modem loads its Wi-Fi image some 30 s in) */
+	for (unsigned s = 0; s < 600 && !glink.channel[CHANNEL_QRTR].open; s++) {
+		sleep_ms(1000);
+	}
+	wlfw_port = qrtr_open(wlfw_receive, wlfw_server, NULL);
+	if (wlfw_port == NULL || qrtr_lookup(wlfw_port, WLFW_SERVICE, 1, 0) != 0) {
+		printf("mpss: wlfw: no port for the Wi-Fi firmware's service\n");
+		goto out;
+	}
+	for (unsigned s = 0; s < 300 && !wlfw_there; s++) {
+		sleep_ms(1000);
+	}
+	if (!wlfw_there) {
+		printf("mpss: wlfw: the Wi-Fi firmware's service (69) did not come in 5 minutes\n");
+		goto out;
+	}
+	printf("mpss: wlfw: THE WI-FI FIRMWARE'S SERVICE IS AT NODE %u PORT %u: the exchange begins (Linux's ath10k qmi.c)\n",
+	    wlfw_node, wlfw_service_port);
+
+	/* indications: "firmware ready" and "MSA ready", as ath10k's client */
+	at = 0;
+	at += wlfw_put_u8(tlvs + at, 0x10, 1);                          /* fw_ready_enable */
+	at += wlfw_put_u8(tlvs + at, 0x13, 1);                          /* msa_ready_enable */
+	at += qmi_put_u32(tlvs + at, 0x15, WLFW_CLIENT_ID);             /* client_id */
+	if (!wlfw_ask("the indications registered for", WLFW_IND_REGISTER, tlvs, at)) {
+		goto out;
+	}
+	value = qmi_tlv(wlfw_answer, wlfw_answer_length, 0x10, &size);  /* fw_status */
+	if (value != NULL && size == 8 && (value[0] & 2)) {
+		wlfw_fw_ready = true;
+		printf("mpss: wlfw: the firmware says it is ready already\n");
+	}
+
+	/* the host's capabilities: no daemon (ath10k) -- an older firmware that does not know the message is no matter */
+	at = qmi_put_u32(tlvs, 0x10, 0);
+	(void)wlfw_ask("the host's capabilities", WLFW_HOST_CAP, tlvs, at);
+
+	/* the firmware's memory: where it is and how big; the regions the firmware answers with are shown */
+	at = 0;
+	tlvs[at++] = 0x01;
+	tlvs[at++] = 8;
+	tlvs[at++] = 0;
+	for (unsigned b = 0; b < 8; b++) {
+		tlvs[at++] = (uint8_t)(WLFW_MSA_PA >> (8 * b));
+	}
+	at += qmi_put_u32(tlvs + at, 0x02, WLFW_MSA_SIZE);
+	if (!wlfw_ask("the firmware's memory (MSA, 2 MB at 0x93900000)", WLFW_MSA_INFO, tlvs, at)) {
+		goto out;
+	}
+	value = qmi_tlv(wlfw_answer, wlfw_answer_length, 0x03, &size);
+	if (value != NULL && size >= 1) {
+		for (unsigned r = 0; r < value[0] && 1 + 13 * (r + 1) <= size; r++) {
+			const uint8_t *e = value + 1 + 13 * r;
+			uint64_t address = 0;
+			uint32_t bytes = (uint32_t)(e[8] | e[9] << 8 | e[10] << 16 | (uint32_t)e[11] << 24);
+
+			for (unsigned b = 0; b < 8; b++) {
+				address |= (uint64_t)e[b] << (8 * b);
+			}
+			printf("mpss: wlfw:   the firmware's region %u: %#x bytes at %#llx%s\n", r, bytes, address, e[12] ? ", secure" : "");
+		}
+	}
+	/* (qcom,hyp_disabled: the memory is not assigned to the firmware through TrustZone, as ath10k's msa_fixed_perm) */
+	if (!wlfw_ask("the firmware's memory, ready", WLFW_MSA_READY, NULL, 0)) {
+		goto out;
+	}
+
+	/* what the chip and its board are */
+	if (wlfw_ask("the chip's capabilities", WLFW_CAP, NULL, 0)) {
+		if ((value = qmi_tlv(wlfw_answer, wlfw_answer_length, 0x10, &size)) != NULL && size >= 8) {
+			chip_id = (uint32_t)(value[0] | value[1] << 8 | value[2] << 16 | (uint32_t)value[3] << 24);
+			chip_family = (uint32_t)(value[4] | value[5] << 8 | value[6] << 16 | (uint32_t)value[7] << 24);
+		}
+		if ((value = qmi_tlv(wlfw_answer, wlfw_answer_length, 0x11, &size)) != NULL && size >= 4) {
+			board_id = (uint32_t)(value[0] | value[1] << 8 | value[2] << 16 | (uint32_t)value[3] << 24);
+		}
+		if ((value = qmi_tlv(wlfw_answer, wlfw_answer_length, 0x12, &size)) != NULL && size >= 4) {
+			soc_id = (uint32_t)(value[0] | value[1] << 8 | value[2] << 16 | (uint32_t)value[3] << 24);
+		}
+		printf("mpss: wlfw: the chip %#x of family %#x, the board %#x, the SoC %#x\n", chip_id, chip_family, board_id, soc_id);
+		if ((value = qmi_tlv(wlfw_answer, wlfw_answer_length, 0x14, &size)) != NULL && size >= 2) {
+			printf("mpss: wlfw: the firmware's build: %.*s\n", (int)(size - 1 < 120 ? size - 1 : 120), (const char *)value + 1);
+		}
+	}
+
+	/*
+	 * The board's data file: Android's naming, bdwlan.b<board id, 2 hex digits> (bdwlan.1<..> for ids above 0xff), else
+	 * bdwlan.bin; sent in pieces of 6144 bytes with the segment's number, the last marked as the end. The firmware's CRC
+	 * check of it may fail without harm (ath10k: "all the valid released BDFs fail this CRC check" on some platforms).
+	 */
+	if (board_id <= 0xff) {
+		snprintf(name, sizeof(name), "image/bdwlan.b%02x", board_id);
+	} else {
+		snprintf(name, sizeof(name), "image/bdwlan.%03x", board_id);
+	}
+	board = root_file(name, &board_size);
+	if (board == NULL) {
+		strlcpy(name, "image/bdwlan.bin", sizeof(name));
+		board = root_file(name, &board_size);
+	}
+	if (board == NULL) {
+		printf("mpss: wlfw: no board data file (fw/image/bdwlan.*): the firmware is left to find its own\n");
+	} else {
+		uint32_t sent = 0, segment = 0;
+		bool ok = true;
+
+		printf("mpss: wlfw: the board's data: fw/%s, %llu bytes\n", name, board_size);
+		while (ok && sent < board_size) {
+			uint32_t piece = board_size - sent > WLFW_BDF_PIECE ? WLFW_BDF_PIECE : (uint32_t)(board_size - sent);
+			bool end = sent + piece == board_size;
+
+			at = wlfw_put_u8(tlvs, 0x01, 1);                        /* valid */
+			at += qmi_put_u32(tlvs + at, 0x10, 0);                  /* file_id */
+			at += qmi_put_u32(tlvs + at, 0x11, (uint32_t)board_size);       /* total_size */
+			at += qmi_put_u32(tlvs + at, 0x12, segment);            /* seg_id */
+			tlvs[at++] = 0x13;                                      /* data: a 2-byte length, then the bytes */
+			tlvs[at++] = (uint8_t)(piece + 2);
+			tlvs[at++] = (uint8_t)((piece + 2) >> 8);
+			tlvs[at++] = (uint8_t)piece;
+			tlvs[at++] = (uint8_t)(piece >> 8);
+			memcpy(tlvs + at, board + sent, piece);
+			at += piece;
+			at += wlfw_put_u8(tlvs + at, 0x14, end ? 1 : 0);        /* end */
+			ok = wlfw_ask(end ? "the board's data, its last piece" : "the board's data, a piece", WLFW_BDF_DOWNLOAD, tlvs, at);
+			if (!ok && end) {
+				value = qmi_tlv(wlfw_answer, wlfw_answer_length, 2, &size);
+				ok = value != NULL && size == 4 && (value[2] | value[3] << 8) == 1;     /* QMI_ERR_MALFORMED_MSG: the CRC */
+				if (ok) {
+					printf("mpss: wlfw: the firmware's CRC check of the board's data fails; it uses it all the same\n");
+				}
+			}
+			sent += piece;
+			segment++;
+		}
+		{
+			uint8_t *owned = (uint8_t *)(uintptr_t)board;  /* (kfree_data() takes a variable, which it clears) */
+
+			kfree_data(owned, board_size);
+		}
+		if (!ok) {
+			goto out;
+		}
+	}
+
+	/* the calibrations the host has: none */
+	tlvs[0] = 0x01;
+	tlvs[1] = 1;
+	tlvs[2] = 0;
+	tlvs[3] = 0;
+	(void)wlfw_ask("the calibrations reported (none)", WLFW_CAL_REPORT, tlvs, 4);
+
+	for (unsigned ms = 0; ms < 15000 && !wlfw_fw_ready; ms += 10) {
+		sleep_ms(10);
+	}
+	printf("mpss: wlfw: %s\n", wlfw_fw_ready ? "THE WI-FI FIRMWARE IS READY" : "the firmware has not said it is ready in 15 s");
+	if (!wlfw_fw_ready) {
+		goto out;
+	}
+
+	/*
+	 * The radio's driver, where the kernel has it and was asked for it (drivers/wifi/darwin.wifi.c, wifi=1): from here on
+	 * the firmware is its. Its own client (ath10k's qmi.c) registers for the indications, hears from the answer that the
+	 * firmware is ready and goes straight on to what follows -- the copy engines' configuration and the mode, which are
+	 * then not sent from here.
+	 */
+	if (darwin_wifi_modem_firmware_ready()) {
+		printf("mpss: wlfw: the firmware is the radio's driver's from here on (ath10k)\n");
+		goto out;
+	}
+
+	/*
+	 * wlfw_mission=1 (on miatoll by default): what ath10k's snoc.c asks next (ath10k_qmi_wlan_enable()): the copy engines'
+	 * configuration -- pipes, services, shadow registers -- and the mode "mission", after which the firmware has the radio
+	 * on. The radio's registers are not touched here yet: its rails (dt: vdd-1.3-rfa, vdd-3.3-ch0/1, vdd-1.8-xo) are as the
+	 * boot loader left them, and a read of a block that is off hangs the core.
+	 */
+	{
+		uint32_t mission = bells_apcs ? 1 : 0;
+		unsigned n;
+
+		PE_parse_boot_argn("wlfw_mission", &mission, sizeof(mission));
+		if (mission == 0) {
+			goto out;
+		}
+		at = 0;
+		n = sizeof(wlfw_pipes) / sizeof(wlfw_pipes[0]);
+		tlvs[at++] = 0x11;
+		tlvs[at++] = (uint8_t)(1 + 20 * n);
+		tlvs[at++] = (uint8_t)((1 + 20 * n) >> 8);
+		tlvs[at++] = (uint8_t)n;
+		for (unsigned i = 0; i < n; i++) {
+			for (unsigned w = 0; w < 5; w++) {
+				for (unsigned b = 0; b < 4; b++) {
+					tlvs[at++] = (uint8_t)(wlfw_pipes[i][w] >> (8 * b));
+				}
+			}
+		}
+		n = sizeof(wlfw_services) / sizeof(wlfw_services[0]);
+		tlvs[at++] = 0x12;
+		tlvs[at++] = (uint8_t)(1 + 12 * n);
+		tlvs[at++] = (uint8_t)((1 + 12 * n) >> 8);
+		tlvs[at++] = (uint8_t)n;
+		for (unsigned i = 0; i < n; i++) {
+			for (unsigned w = 0; w < 3; w++) {
+				for (unsigned b = 0; b < 4; b++) {
+					tlvs[at++] = (uint8_t)(wlfw_services[i][w] >> (8 * b));
+				}
+			}
+		}
+		n = sizeof(wlfw_shadow) / sizeof(wlfw_shadow[0]);
+		tlvs[at++] = 0x13;
+		tlvs[at++] = (uint8_t)(1 + 4 * n);
+		tlvs[at++] = (uint8_t)((1 + 4 * n) >> 8);
+		tlvs[at++] = (uint8_t)n;
+		for (unsigned i = 0; i < n; i++) {
+			tlvs[at++] = (uint8_t)wlfw_shadow[i][0];
+			tlvs[at++] = (uint8_t)(wlfw_shadow[i][0] >> 8);
+			tlvs[at++] = (uint8_t)wlfw_shadow[i][1];
+			tlvs[at++] = (uint8_t)(wlfw_shadow[i][1] >> 8);
+		}
+		if (!wlfw_ask("the copy engines' configuration (12 pipes, 21 services, 12 shadow registers)", WLFW_WLAN_CFG, tlvs, at)) {
+			goto out;
+		}
+		at = qmi_put_u32(tlvs, 0x01, WLFW_MODE_MISSION);
+		if (!wlfw_ask("the mode: mission", WLFW_WLAN_MODE, tlvs, at)) {
+			goto out;
+		}
+		printf("mpss: wlfw: THE WI-FI FIRMWARE IS IN MISSION MODE: the radio's driver (ath10k snoc: copy engines, HTC, WMI) "
+		    "is what comes next\n");
+		/* (watched for a while: a firmware that gives up on the radio's rails takes the modem with it) */
+		for (unsigned s = 0; s < 20 && wlfw_there; s++) {
+			sleep_ms(1000);
+		}
+		printf("mpss: wlfw: 20 s after mission mode the firmware's service is %s\n", wlfw_there ? "still there" : "GONE");
+	}
+out:
+	thread_terminate(current_thread());
+}
+
+static void
+wlfw_start(void)
+{
+	uint32_t want = bells_apcs ? 1 : 0;
+	thread_t thread;
+
+	PE_parse_boot_argn("wlfw", &want, sizeof(want));
+	if (want != 0 && kernel_thread_start(wlfw_thread, NULL, &thread) == KERN_SUCCESS) {
+		thread_deallocate(thread);
+	}
+}
+
 /* ---- step 8: GLINK's queues, looked at -------------------------------------------------------------- */
 
 static bool
@@ -5334,6 +5984,19 @@ step_queues(void)
 	uint32_t head, tail;
 
 	announce("find GLINK's descriptor and the two queues, and read what the modem has put into its own");
+	if (!glink_find() && glink.descriptor != 0 && glink.theirs != 0 && glink.ours == 0) {
+		/*
+		 * Our queue is ours to make, as Linux's qcom_glink_smem_register() makes it (SMEM_GLINK_NATIVE_XPRT_FIFO_0, 16 KB):
+		 * miatoll's modem makes the descriptor and its own queue and leaves ours to us.
+		 */
+		uint32_t cacheline = 0, size = 0, partition = smem_partition(SMEM_US, SMEM_MPSS, &cacheline, &size);
+
+		printf("mpss: %u: the modem has made GLINK's descriptor and its queue; ours (item %u) is ours to make\n", step,
+		    ITEM_GLINK_OUR_QUEUE);
+		if (partition == 0 || !our_item_make(partition, ITEM_GLINK_OUR_QUEUE, 16384)) {
+			return false;
+		}
+	}
 	if (!glink_find()) {
 		printf("mpss: %u: GLINK's items are not all there, or not of a shape this knows (descriptor %#x, ours %#x of %u bytes, "
 		    "the DSP's %#x of %u)\n", step, glink.descriptor, glink.ours, glink.ours_size, glink.theirs, glink.theirs_size);
@@ -6380,6 +7043,14 @@ step_nas(void)
 		return false;
 	}
 	PE_parse_boot_argn("modem_nas_wait", &wait_seconds, sizeof(wait_seconds));
+	/*
+	 * (miatoll: not online unless modem_online=1. Online, it saw the network (-65 dBm, UMTS) and a minute later gave up:
+	 * "dog_hb.c:367: Task starvation: ims" -- its voice-over-LTE task, which nothing here serves. Its Wi-Fi runs in low
+	 * power as well, and that is what it is up for here; 30 October.)
+	 */
+	if (bells_apcs) {
+		online = 0;
+	}
 	PE_parse_boot_argn("modem_online", &online, sizeof(online));
 	PE_parse_boot_argn("modem_data_wait", &data_wait, sizeof(data_wait));
 	announce("look the modem's services up as they come (they take some 30 s): DMS asked to put the modem online as soon as it is "
@@ -7090,6 +7761,21 @@ whole_thread(__unused void *parameter, __unused wait_result_t result)
 		sleep_ms(200);
 	}
 	wait_for_image();
+	{
+		/*
+		 * modem_after=S: S seconds more before the modem is touched (miatoll: 45 by default), so that Darwin is up and
+		 * its log can be read over the USB cable (usbnet=1) while the modem comes up -- and anything that goes
+		 * wrong with it happens to a phone already in use, not to one still starting.
+		 */
+		uint32_t after = bells_apcs ? 45 : 0;
+
+		PE_parse_boot_argn("modem_after", &after, sizeof(after));
+		if (after != 0) {
+			tell("mpss: the modem is brought up %u s from now (modem_after)\n", after);
+			sleep_ms(after * 1000);
+		}
+	}
+	wlfw_start();
 	run_steps();
 	for (unsigned i = 0; i < sizeof(qrtr_servers) / sizeof(qrtr_servers[0]); i++) {
 		services += qrtr_servers[i].there;
@@ -7159,11 +7845,23 @@ darwin_mpss_init(void)
 	if (last_step == 0 && (!PE_parse_boot_argn("modem", &on, sizeof(on)) || on != 1)) {
 		return;
 	}
-	if (!darwin_board_has(DARWIN_HAS_MODEM_SM7325)) {
-		printf("mpss: modem=1 and modem_step=N are for a phone whose board.dts lists \"modem-sm7325\", and this is not one\n");
+	bells_apcs = darwin_is_miatoll();
+	if (!darwin_board_has(DARWIN_HAS_MODEM_SM7325) && !bells_apcs) {
+		printf("mpss: modem=1 and modem_step=N are for a phone whose board.dts lists \"modem-sm7325\", and for miatoll; this is neither\n");
 		return;
 	}
+	if (bells_apcs) {
+		/*
+		 * miatoll (SM7125): its modem's memory (dt: reserved-memory modem_region@86000000, memory-region of
+		 * qcom,mss@4080000, image 4 as here); the IPA is another one (IPA 4.2), its firmware is not loaded
+		 * (modem_ipa_fw=0 unless asked for). The shared memory, the AOSS mailbox, the RSC and the lock are where
+		 * the first phone has them.
+		 */
+		mpss_memory = 0x86000000u;
+		mpss_memory_size = 0x08400000u;
+	}
 	soc_override();
+	PE_parse_boot_argn("soc_mpss_size", &mpss_memory_size, sizeof(mpss_memory_size));
 	if (last_step == 0) {
 		/* all of it, on a thread of its own, and left up */
 		last_step = STEPS;
@@ -7172,6 +7870,11 @@ darwin_mpss_init(void)
 		pause_ms = 0;
 		listen_seconds = 1;
 		new_from = STEPS + 1;
+		/* modem_pause=MS with modem=1 as well: every step waits after it is announced (a log read over the cable shows the last) */
+		if (PE_parse_boot_argn("modem_pause", &pause_ms, sizeof(pause_ms)) && pause_ms != 0) {
+			new_from = 1;
+			quiet = false;
+		}
 		if (kernel_thread_start(whole_thread, NULL, &thread) != KERN_SUCCESS) {
 			printf("mpss: no thread: the modem is not brought up\n");
 			return;

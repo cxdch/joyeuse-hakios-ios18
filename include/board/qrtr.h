@@ -45,5 +45,7 @@ struct darwin_qrtr_ops {
 
 /* The transport there is; NULL takes it away (handles made before keep the one they were made with). */
 void darwin_qmi_set_transport(const struct darwin_qrtr_ops *ops);
+/* The modem's QRTR (board/mpss.c): NULL until its link is up, and in a kernel without the modem's driver. */
+const struct darwin_qrtr_ops *darwin_mpss_qrtr(void);
 
 #endif /* _SYS_DARWIN_QRTR_H_ */

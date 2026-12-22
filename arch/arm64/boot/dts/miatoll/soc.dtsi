@@ -46,6 +46,7 @@
 	smmu {
 		apps = <0x15000000>;            // apps-smmu@15000000
 		audio-stream = <0x1001 0x0>;    // iommus of qcom,msm-audio-ion
+		wifi-stream = <0xc0 0x1>;       // iommus of qcom,icnss@18800000: the WCN3990's copy engines
 	};
 
 	thermal {

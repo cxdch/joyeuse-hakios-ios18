@@ -85,6 +85,8 @@ const uint8_t *darwin_image_file(const char *dir __unused, const char *name __un
 {
 	return NULL;
 }
+bool darwin_wifi_modem_firmware_ready(void) { return false; }
+const struct darwin_board *darwin_board(void) { return NULL; }
 int darwin_ufs_read_partition(const char *name __unused, uint64_t offset __unused, uint8_t *to __unused, uint64_t size __unused,
     uint64_t *whole __unused) { return ENXIO; }
 void darwin_ipa_modem_endpoints(uint32_t *to_modem __unused, uint32_t *from_modem __unused) { }
