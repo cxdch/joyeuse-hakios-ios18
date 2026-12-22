@@ -464,25 +464,24 @@ fw_load(void)
 	return true;
 }
 
-/* always loaded anew: what an earlier system left in the chip does not answer reliably (Xiaomi's driver does so too) */
+/*
+ * Always loaded anew: what an earlier system left in the chip does not answer reliably (Xiaomi's driver does so too).
+ * The boot ROM's ID and its ECC of what was written say that it is the chip and that it has its firmware; the chip ID
+ * the firmware gives (0xa3, 0x9f) is not asked for. On replacement screens it is not 87 56 (0e, or nothing), under Linux
+ * as well, and reading registers there upsets the reports, which are as Xiaomi's screen gives them.
+ */
 static bool
 chip_ready(void)
 {
-	uint8_t high = 0, low = 0, version = 0;
+	static const uint8_t charger_off[] = { 0x8b, 0 };       /* fts_fwupg_work() then lct_fts_set_charger_mode() */
 
 	for (int attempt = 0; attempt < 3; attempt++) {
-		if (!fw_load()) {
-			continue;
+		if (fw_load()) {
+			sleep_ms(60);
+			(void)fts_write(charger_off, sizeof(charger_off));
+			printf("ft8756: the firmware is loaded and started\n");
+			return true;
 		}
-		for (int i = 0; i < 40; i++) {
-			if (fts_chip_id(&high, &low) && high == 0x87 && low == 0x56) {
-				(void)fts_read(0xa6, &version, 1);
-				printf("ft8756: the firmware runs, version %02x\n", version);
-				return true;
-			}
-			sleep_ms(25);
-		}
-		printf("ft8756: loaded, but the chip ID is %02x %02x\n", high, low);
 	}
 	return false;
 }
@@ -494,6 +493,7 @@ chip_ready(void)
 #define SCREEN_WIDTH            1080
 #define SCREEN_HEIGHT           2400
 #define EVENT_UP                1
+#define REPORTS_LOST_MS         250
 
 static struct {
 	bool down;
@@ -537,6 +537,14 @@ contacts_any_down(void)
 		}
 	}
 	return false;
+}
+
+static void
+contacts_lift_all(void)
+{
+	static const bool none[MAX_POINTS];
+
+	contacts_lift_unseen(none);
 }
 
 /* false: the chip has lost its firmware (reads ef ef ef) */
@@ -587,6 +595,7 @@ static void
 touch_thread(__unused void *arg, __unused wait_result_t wr)
 {
 	uint64_t last_line = 0;
+	uint32_t quiet_ms = 0;
 
 	spi_init();
 	if (!chip_ready()) {
@@ -597,15 +606,24 @@ touch_thread(__unused void *arg, __unused wait_result_t wr)
 	printf("ft8756: touch screen ready (1080 x 2400)\n");
 	interrupt_catch(false);
 	for (;;) {
-		/* (and while a finger is down, every time: a lift whose report was missed is not left standing) */
-		if (interrupt_pending() || contacts_any_down()) {
+		/*
+		 * Read only when the chip says so: a finger that is down is reported some 60 times a second, still or not,
+		 * and a read between reports upsets a replacement screen's chip. A finger down with no report for
+		 * REPORTS_LOST_MS is one whose lift was missed: it is not left standing.
+		 */
+		if (interrupt_pending()) {
+			quiet_ms = 0;
 			if (!report_read()) {
+				contacts_lift_all();
 				printf("ft8756: the chip lost its firmware: loading it again\n");
 				if (!chip_ready()) {
 					printf("ft8756: no touch screen any more\n");
 					break;
 				}
 			}
+		} else if (contacts_any_down() && (quiet_ms += 4) >= REPORTS_LOST_MS) {
+			quiet_ms = 0;
+			contacts_lift_all();
 		}
 		if (reports_read >= last_line + 1000) {
 			last_line = reports_read;
