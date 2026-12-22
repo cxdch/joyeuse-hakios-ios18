@@ -10,6 +10,8 @@
  *   a618=6  ... the signed zap shader (fw/a615_zap.*) through TrustZone
  *   a618=7  ... the command processor (fw/a630_sqe.fw): a ring, out of secure mode, a word and a fence written to memory
  *
+ *   a618_slow=MS  says and waits before each step the bus could hang on, for a log that shows which one did
+ *
  * Each stage stops at its first failure. The firmware is the phone's own (/vendor/firmware), in the small image's fw/.
  *
  * From Bergamota's Adreno 630 bring-up (patches-12377/0103, bergamota_a630.c and bergamota_a630_pas.c), which has the
@@ -251,6 +253,26 @@ enum { CC_AHB, CC_CX_GMU, CC_CXO, CC_CX_SNOC_DVM, CC_CX_APB, CC_CXO_AON, CC_GX_G
 
 static vm_offset_t gcc, cc, gmu, gpu_regs, smmu_base;
 static int a618_mode;
+static int a618_slow;           /* a618_slow=MS: waited before each step that a bus could hang on */
+
+/*
+ * What comes next, said before it is done. A register nobody answers for stops the whole SoC, the loader and its log
+ * with it: with a618_slow the bench (BENCH_FOLLOW=1) has fetched this line by then, and the last one names the culprit.
+ */
+static void __printflike(1, 2)
+next(const char *format, ...)
+{
+	char line[160];
+	va_list list;
+
+	va_start(list, format);
+	vsnprintf(line, sizeof(line), format, list);
+	va_end(list);
+	printf("a618: next: %s\n", line);
+	if (a618_slow > 0) {
+		delay_for_interval((uint32_t)a618_slow, NSEC_PER_MSEC);
+	}
+}
 
 static uint32_t
 gpu_rd(vm_offset_t base, uint32_t off)
@@ -466,6 +488,7 @@ gpu_report(uint32_t *gx_gdscr)
 {
 	uint32_t cfg_ahb, cx_gdscr, cbcr[CC_N];
 
+	next("read GCC");
 	cfg_ahb = gpu_rd(gcc, GCC_GPU_CFG_AHB_CBCR);
 	printf("a618: GCC cfg_ahb 0x%08x memnoc_gfx 0x%08x snoc_dvm_gfx 0x%08x ddrss_gpu_axi 0x%08x gpll0 vote 0x%08x\n",
 	    cfg_ahb, gpu_rd(gcc, GCC_GPU_MEMNOC_GFX_CBCR), gpu_rd(gcc, GCC_GPU_SNOC_DVM_CBCR),
@@ -475,6 +498,7 @@ gpu_report(uint32_t *gx_gdscr)
 		printf("a618: GPU CC config clock off; GPU CC not read\n");
 		return false;
 	}
+	next("read the GPU clock controller");
 	cx_gdscr = gpu_rd(cc, GPUCC_CX_GDSCR);
 	*gx_gdscr = gpu_rd(cc, GPUCC_GX_GDSCR);
 	printf("a618: GDSC cx 0x%08x (%s, hw status 0x%08x) gx 0x%08x (%s)\n",
@@ -527,6 +551,7 @@ gpu_report_gmu(uint32_t gx_gdscr)
 		return;
 	}
 	for (unsigned i = 0; i < sizeof(regs) / sizeof(regs[0]); i++) {
+		next("read the GMU's %s", regs[i].name);
 		printf("a618: GMU %-24s 0x%08x\n", regs[i].name, gpu_rd(gmu, regs[i].off));
 	}
 	/* The GPU core is in the GX domain, which the GMU normally controls. */
@@ -537,6 +562,7 @@ gpu_report_gmu(uint32_t gx_gdscr)
 	if (!gpu_regs && !(gpu_regs = ml_io_map(GPU_PA, GPU_SIZE))) {
 		return;
 	}
+	next("read the 3D core");
 	printf("a618: RBBM_STATUS 0x%08x CP_SQE_INSTR_BASE 0x%08x CP_ALWAYS_ON 0x%08x\n",
 	    gpu_r(A6XX_RBBM_STATUS), gpu_r(A6XX_CP_SQE_INSTR_BASE), gpu_r(A6XX_CP_ALWAYS_ON_COUNTER));
 }
@@ -544,6 +570,7 @@ gpu_report_gmu(uint32_t gx_gdscr)
 static bool
 gpu_branch_on(vm_offset_t base, uint32_t off, const char *name)
 {
+	next("clock %s on", name);
 	gpu_wr(base, off, gpu_rd(base, off) | CBCR_CLK_ENABLE);
 	bool ok = gpu_poll(base, off, CBCR_CLK_OFF, 0, 200);
 	printf("a618: enable %-12s CBCR 0x%08x%s\n", name, gpu_rd(base, off),
@@ -567,6 +594,7 @@ gpu_power_cx(void)
 		return false;
 	}
 	if (!(v & GDSC_PWR_ON)) {
+		next("the CX half's power on");
 		v = (v & ~GDSC_CLK_DIS_WAIT_MASK) | GDSC_CLK_DIS_WAIT(8);
 		gpu_wr(cc, GPUCC_CX_GDSCR, v);
 		gpu_wr(cc, GPUCC_CX_GDSCR, v & ~GDSC_SW_COLLAPSE);
@@ -581,6 +609,7 @@ gpu_power_cx(void)
 	printf("a618: CX GDSC on: gdscr 0x%08x hw status 0x%08x\n",
 	    gpu_rd(cc, GPUCC_CX_GDSCR), gpu_rd(cc, GPUCC_CX_GDS_HW_CTRL));
 
+	next("GPLL0 for the GPU, and the GMU's clock at 200 MHz");
 	gpu_wr(gcc, GCC_GPU_GPLL0_VOTE, gpu_rd(gcc, GCC_GPU_GPLL0_VOTE) | GCC_GPU_GPLL0 | GCC_GPU_GPLL0_DIV);
 	delay(10);      /* BRANCH_HALT_DELAY: no status bit */
 
@@ -704,12 +733,14 @@ gpu_smmu_probe(void)
 		return;
 	}
 	vm_offset_t smmu = smmu_base;
+	next("read the SMMU's identification");
 	uint32_t id0 = gpu_rd(smmu, SMMU_IDR0), id1 = gpu_rd(smmu, SMMU_IDR1);
 	unsigned nsmr = id0 & 0xff, ncb = id1 & 0xff;
 	uint32_t page = (id1 & (1u << 31)) ? 0x10000 : 0x1000;
 	uint32_t cb_base = page << (((id1 >> 28) & 7) + 1);
 	printf("a618: SMMU sCR0 0x%08x IDR0 0x%08x IDR1 0x%08x IDR2 0x%08x: %u SMRs, %u CBs, page 0x%x, CBs at +0x%x\n",
 	    gpu_rd(smmu, SMMU_sCR0), id0, id1, gpu_rd(smmu, SMMU_IDR2), nsmr, ncb, page, cb_base);
+	next("read the SMMU's streams");
 	for (unsigned i = 0; i < nsmr && SMMU_S2CR(i) < page; i++) {
 		uint32_t smr = gpu_rd(smmu, SMMU_SMR(i)), s2cr = gpu_rd(smmu, SMMU_S2CR(i));
 		if (smr || s2cr) {
@@ -719,6 +750,7 @@ gpu_smmu_probe(void)
 		}
 	}
 	for (unsigned i = 0; i < ncb; i++) {
+		next("read the SMMU's context %u", i);
 		uint32_t cb = cb_base + i * page;
 		if (cb + page > SMMU_SIZE || page + SMMU_CBAR(i) >= cb_base) {
 			printf("a618: SMMU CB%u outside the 0x%x mapping\n", i, SMMU_SIZE);
@@ -769,6 +801,7 @@ static bool
 smmu_write_sme(unsigned idx, uint32_t s2cr, uint32_t smr, const char *what)
 {
 	vm_offset_t smmu = smmu_base;
+	next("the SMMU's stream entry %u", idx);
 	uint32_t gfsr0 = gpu_rd(smmu, SMMU_sGFSR);
 
 	gpu_wr(smmu, SMMU_sGFSR, gfsr0);                       /* write 1 to clear */
@@ -794,6 +827,7 @@ smmu_impl_init(void)
 	if (done) {
 		return true;
 	}
+	next("the SMMU's own settings");
 	gpu_wr(smmu, SMMU_MICRO_MMU_CTRL, gpu_rd(smmu, SMMU_MICRO_MMU_CTRL) | MICRO_MMU_HALT_REQ);
 	if (!gpu_poll(smmu, SMMU_MICRO_MMU_CTRL, MICRO_MMU_IDLE, MICRO_MMU_IDLE, 30000)) {
 		printf("a618: SMMU did not halt (0x%08x)\n", gpu_rd(smmu, SMMU_MICRO_MMU_CTRL));
@@ -821,6 +855,7 @@ smmu_context_bank(unsigned cb, unsigned asid, uint64_t l1_pa)
 		printf("a618: SMMU CB%u already in use; not touched\n", cb);
 		return false;
 	}
+	next("the SMMU's context %u", cb);
 	gpu_wr(smmu, SMMU_GR1 + SMMU_CBA2R(cb), CBA2R_RW64_64BIT);
 	gpu_wr(smmu, SMMU_GR1 + SMMU_CBAR(cb), CBAR_S1_BYPASS_S2);
 	gpu_wr(b, SMMU_CB_TTBCR2, TTBCR2_CB);
@@ -996,6 +1031,7 @@ gpu_gmu_rpmh_ucode(void)
 		printf("a618: PDC %s address 0x%05x%s\n", arcs[i].name, *arcs[i].addr,
 		    *arcs[i].addr == arcs[i].linux_addr ? " (as Linux)" : " (cmd-db; differs from the Linux constant)");
 	}
+	next("the RSC's sequence");
 	gpu_wr(gmu, RSCC(RSCC_RSC_STATUS0_DRV0), 1u << 24);    /* no SDE clock gating */
 	gpu_wr(gmu, RSCC(RSCC_PDC_SLAVE_ID_DRV0), 1);
 	for (unsigned i = 0; i < 3; i++) {
@@ -1009,6 +1045,7 @@ gpu_gmu_rpmh_ucode(void)
 	for (unsigned i = 0; i < sizeof(rsc_seq) / sizeof(rsc_seq[0]); i++) {
 		gpu_wr(gmu, RSCC(RSCC_SEQ_MEM_0_DRV0 + i), rsc_seq[i]);
 	}
+	next("the PDC's sequence");
 	for (unsigned i = 0; i < sizeof(pdc_seq) / sizeof(pdc_seq[0]); i++) {
 		gpu_wr(seq, R(i), pdc_seq[i]);                  /* PDC_GPU_SEQ_MEM_0 + i */
 	}
@@ -1034,6 +1071,7 @@ gpu_gmu_rpmh_ucode(void)
 static void
 gpu_rpmh_start(void)
 {
+	next("wake the RSC");
 	gpu_wr(gmu, GMU_RSCC_CONTROL_REQ, 1u << 1);
 	bool ack = gpu_poll(gmu, GMU_RSCC_CONTROL_ACK, 1u << 1, 1u << 1, 10000);
 	bool idle = gpu_poll(gmu, RSCC(RSCC_SEQ_BUSY_DRV0), 0xffffffffu, 0, 10000);
@@ -1078,6 +1116,7 @@ gpu_tcm_test(void)
 		return;
 	}
 	for (unsigned t = 0; t < 2; t++) {
+		next("the GMU's memory %s", tcm[t].name);
 		uint32_t offs[] = { 0, 4, 8, 12, GMU_TCM_SIZE - 4 }, bad = 0;
 		for (unsigned i = 0; i < 5; i++) {
 			gpu_wr(gmu, tcm[t].base + offs[i], 0x5ee70000u | (t << 12) | offs[i]);
@@ -1180,6 +1219,7 @@ gpu_gmu_boot(const uint32_t *fw, size_t size, bool hold)
 		return false;
 	}
 	gpu_rpmh_start();
+	next("the GMU's firmware into its memories");
 	/* a6xx_gmu_fw_load legacy: the raw image from ITCM_START on, running on into the DTCM. */
 	for (unsigned i = 0; i < size / 4; i++) {
 		gpu_wr(gmu, GMU_CM3_ITCM + 4 * i, gmu_word(fw, i));
@@ -1214,6 +1254,7 @@ gpu_gmu_boot(const uint32_t *fw, size_t size, bool hold)
 	gpu_wr(gmu, GMU_RPMH_CTRL, gpu_rd(gmu, GMU_RPMH_CTRL) | GMU_RPMH_ENABLE_MASK);
 	gpu_gmu_state("before start");
 
+	next("start the GMU");
 	gpu_wr(gmu, GMU_CX_GMU_WFI_CONFIG, 0);
 	gpu_wr(gmu, GMU_CM3_SYSRESET, 1);
 	gpu_wr(gmu, GMU_PWR_COL_CP_RESP, 0);                    /* log write index */
@@ -1556,7 +1597,7 @@ gpu_hfi_start(void)
 	uint32_t ack[19];
 	bool done = false;
 
-	printf("a618: starting HFI (HFI_CTRL_INIT)\n");
+	next("start the GMU's queues");
 	gpu_wr(gmu, GMU_HFI_CTRL_INIT, 1);
 	if (!gpu_poll(gmu, GMU_HFI_CTRL_STATUS, 1, 1, GMU_START_TIMEOUT_US)) {
 		printf("a618: HFI init failed: HFI_CTRL_STATUS 0x%08x\n", gpu_rd(gmu, GMU_HFI_CTRL_STATUS));
@@ -1610,7 +1651,7 @@ gmu_oob_set(unsigned req, const char *name)
 {
 	uint32_t set = 1u << (req + 16), check = 1u << (req + 24);
 
-	printf("a618: OOB %s: set 0x%08x\n", name, set);
+	next("ask the GMU for %s (%#x)", name, set);
 	gpu_wr(gmu, GMU_HOST2GMU_INTR_SET, set);
 	bool ok = gpu_poll(gmu, GMU_GMU2HOST_INTR_INFO, check, check, GMU_START_TIMEOUT_US);
 	uint32_t info = gpu_rd(gmu, GMU_GMU2HOST_INTR_INFO);
@@ -1645,6 +1686,7 @@ gpu_gx_rail_on(void)
 static bool
 gpu_sptprac(bool on)
 {
+	next("the shader cores' power %s", on ? "on" : "off");
 	if (!on) {
 		gpu_wr(cc, GPUCC_GX_GDSCR, gpu_rd(cc, GPUCC_GX_GDSCR) | GX_GDSC_RETAIN_FF);
 	}
@@ -1940,6 +1982,7 @@ gpu_cp_hw_init(void)
 	if (!gpu_ahb_allow()) {
 		return false;
 	}
+	next("the 3D core's registers");
 	/* SP clock enable: the GMU keeps it on after SPTPRAC power-up (A618 saw it already set). */
 	uint32_t sp = gpu_rd(gmu, GMU_GX_SPTPRAC_CLOCK_CONTROL);
 	if (!(sp & 1u)) {
@@ -1994,6 +2037,7 @@ static bool
 gpu_cp_start(void)
 {
 	ring_wptr = 0;
+	next("start the command processor");
 	gpu_w(A6XX_CP_SQE_CNTL, 1);                     /* enable the SQE: starts the CP engine */
 	cp_status("SQE enabled");
 	/* a6xx_cp_init */
@@ -2245,7 +2289,7 @@ zap_call(const char *name, uint32_t cmd, uint32_t arginfo, uint64_t arg1, uint64
 	uint64_t answer = ~0ull;
 	int status;
 
-	printf("a618: TrustZone PAS %s (%#llx, %#llx)\n", name, arg1, arg2);
+	next("TrustZone PAS %s (%#llx, %#llx)", name, arg1, arg2);
 	darwin_barrier();
 	status = darwin_scm_call(SCM_64 | SCM_SIP | SCM_CALL(2, cmd), arginfo, PAS_GPU, arg1, arg2, &answer);
 	darwin_barrier();
@@ -2442,6 +2486,7 @@ miatoll_a618_init(void)
 	if (!darwin_is_miatoll() || !PE_parse_boot_argn("a618", &a618_mode, sizeof(a618_mode)) || a618_mode <= 0) {
 		return;
 	}
+	(void)PE_parse_boot_argn("a618_slow", &a618_slow, sizeof(a618_slow));
 	if (a618_mode > 7) {
 		a618_mode = 7;
 	}
