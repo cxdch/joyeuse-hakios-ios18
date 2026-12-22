@@ -1,7 +1,7 @@
 /*
- * Host tests of the pure parts of redwood's WCN6750 driver (drivers/board/bt_wcn6750.c): the firmware and answers
- * (bt_wcn6750_qca.h) and the two queues it shares with bt_host.c (bt_queue.h). The byte strings are the phone's own,
- * from its log (bt=2, bt_trace=N).
+ * Host tests of the pure parts of redwood's WCN6750 driver (drivers/board/bt_wcn6750.c), miatoll's WCN3990 with it: the
+ * firmware and answers (bt_wcn6750_qca.h) and the two queues it shares with bt_host.c (bt_queue.h). The byte strings
+ * are the phone's own, from its log (bt=2, bt_trace=N); the WCN3990's are laid out as Linux's btqca.c reads them.
  */
 #include <stdio.h>
 #include <string.h>
@@ -47,6 +47,56 @@ make_nvm(uint8_t *nvm, int set)
 		memcpy(nvm + at - 4, &word, 4);
 	}
 	return at + length;
+}
+
+/* A WCN3990: vendor events with numbers of their own, a TLV patch that answers its last segment, the speed in the third byte */
+static void
+wcn3990(void)
+{
+	static const uint8_t version[] = { 0x04, 0xff, 0x0e, 0x00, 0x02, 0x0a, 0x00, 0x00, 0x00, 0xe5, 0x39, 0x01, 0x02, 0x40, 0x01,
+	    0x02, 0x40 };
+	static const uint8_t taken[] = { 0x04, 0xff, 0x03, 0x00, 0x04, 0x00 };
+	static const uint8_t bad[] = { 0x04, 0xff, 0x03, 0x00, 0x04, 0x01 };
+	static const uint8_t code[] = { 0x04, 0xff, 0x03, 0x01, 0x04, 0x00 };
+	static const uint8_t speed[] = { 0x04, 0xff, 0x03, 0x00, 0x92, 0x00 };
+	struct bt_qca_version v = { 0 };
+
+	CHECK(bt_qca_version_answer(version, sizeof(version), &v), "a vendor event with the version");
+	CHECK(v.product == 0x0a && v.patch == 0x39e5 && v.rom == 0x0201 && v.soc_id == 0x40020140, "%#x %#x %#x %#x", v.product,
+	    v.patch, v.rom, v.soc_id);
+	CHECK(bt_qca_rom_digits(&v) == 0x21, "crbtfw21, crnv21: %#x", bt_qca_rom_digits(&v));
+	CHECK(!bt_qca_version_answer(version, sizeof(version) - 1, &v), "cut short");
+	CHECK(!bt_qca_version_answer(taken, sizeof(taken), &v), "a segment's answer is no version");
+	CHECK(bt_qca_segment_answer(taken, sizeof(taken)) == 1, "taken");
+	CHECK(bt_qca_segment_answer(bad, sizeof(bad)) == -1 && bt_qca_segment_answer(code, sizeof(code)) == -1, "refused");
+	CHECK(bt_qca_segment_answer(speed, sizeof(speed)) == 0 && bt_qca_segment_answer(version, sizeof(version)) == 0,
+	    "the speed's and the version's are no segment's");
+	/* its patch's header as crbtfw21.tlv has it: mode 3, so that the last segment alone is answered */
+	{
+		uint8_t patch[4 + 243 * 2 + 8] = { 0x01, 0xf2, 0x01, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 0, 0x0a, 0x00, 0x01, 0x02,
+		    0x02, 0x00 };
+		uint32_t length = sizeof(patch) - 4;
+		struct bt_qca_file f;
+
+		patch[1] = (uint8_t)length, patch[2] = (uint8_t)(length >> 8);
+		f = bt_qca_identify(patch, sizeof(patch));
+		CHECK(f.kind == BT_QCA_PATCH && f.mode == BT_QCA_NO_EITHER && f.product == 0x0a && f.rom_build == 0x0201, "%d %d %#x %#x",
+		    f.kind, f.mode, f.product, f.rom_build);
+		CHECK(!bt_qca_answered(f.mode, sizeof(patch), 0) && !bt_qca_answered(f.mode, sizeof(patch), 1) &&
+		    bt_qca_answered(f.mode, sizeof(patch), 2), "only the last");
+	}
+	/* tag 17 as crnv21.bin has it: in-band sleep on, 3.2 Mbit/s (17) in the third byte */
+	{
+		uint8_t nvm[4 + 12 + 9] = { 0x02, 21, 0, 0, 17, 0, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x82, 0x01, 0x11, 0x08, 0x04, 0x14, 0x28,
+		    0x02, 0x15 };
+		char said[128];
+
+		CHECK(bt_qca_nvm_fit(nvm, sizeof(nvm), BT_QCA_BAUD_115200, NULL, said, sizeof(said), BT_QCA_NVM_SPEED_THIRD) == 1, "%s", said);
+		CHECK(nvm[16] == 0x02 && nvm[17] == 0x01 && nvm[18] == 0x00 && nvm[19] == 0x08, "%02x %02x %02x %02x", nvm[16], nvm[17],
+		    nvm[18], nvm[19]);
+		CHECK(bt_qca_nvm_fit(nvm, sizeof(nvm), BT_QCA_BAUD_3200000, NULL, said, sizeof(said), BT_QCA_NVM_SPEED_THIRD) == 1 &&
+		    nvm[17] == 0x01 && nvm[18] == BT_QCA_BAUD_3200000, "%s", said);
+	}
 }
 
 static void
@@ -240,14 +290,17 @@ int
 main(int argc, char **argv)
 {
 	if (argc < 2) {
-		printf("wcn6750\n");
+		printf("wcn6750\nwcn3990\n");
 		return 0;
 	}
-	if (strcmp(argv[1], "wcn6750") != 0) {
+	if (strcmp(argv[1], "wcn6750") == 0) {
+		wcn6750();
+	} else if (strcmp(argv[1], "wcn3990") == 0) {
+		wcn3990();
+	} else {
 		fprintf(stderr, "no scenario %s\n", argv[1]);
 		return 2;
 	}
-	wcn6750();
 	fprintf(stderr, "%-24s %s\n", argv[1], failures ? "FAILED" : "ok");
 	return failures ? 1 : 0;
 }

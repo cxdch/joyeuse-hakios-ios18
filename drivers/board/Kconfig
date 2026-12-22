@@ -313,7 +313,7 @@ config BT_WCN6750
 	  The WCN6750 on serial engine 7 of the first QUP, its enable on pin 85: powered through RPMh, given the phone's
 	  patch and NVM at 3.2 Mbit/s, its in-band sleep answered, then handed to bluetoothd (board/bt_wcn6750.c,
 	  board/bt_host.c, the board's "bluetooth-wcn6750", bt=). What ran on the phone; bt_uart.c takes the wiring from
-	  the board instead.
+	  the board instead. The WCN3990 of the Redmi Note 9S family (miatoll) with it: serial engine 3, no enable pin.
 
 endmenu
 

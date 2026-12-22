@@ -28,6 +28,13 @@
  * 153, 154 and 161 as linux-firmware's, it joined; 161 alone, it joined; this bit alone, it joined (logs 153440,
  * 153740, 153950, 154213).
  *
+ * A WCN3990 (miatoll's) is of the generation before, and differs in what btqca.c tells apart by "soc_type >=
+ * QCA_WCN3991": it answers these commands with a vendor event of its own -- 04 ff length, a response code, then the
+ * event's number, which is not the request's: BT_QCA_VERSION_EVENT for the version, BT_QCA_SEGMENT_EVENT and a result
+ * for a segment --; its files are crbtfw21.tlv (a TLV patch whose download mode is 3: the last segment alone is
+ * answered) and crnv21.bin; tag 17 has the UART's speed in its third byte, not its second; and it is sent no patch
+ * configuration, nor asked to stop logging.
+ *
  * (From xnu-kernel-qcom's drivers/board/bt_qca.h, by the same authors as Darwin; there the ELF patch was waited on
  * segment by segment and the NVM sent unchanged, which on this phone's file would have switched the controller to
  * 3.2 Mbit/s under a host at 115200.)
@@ -52,6 +59,9 @@
 #define BT_QCA_LOGGING_OPCODE   0xfc17u /* the controller's own logging: sub-command 0x14, then 0 (off) */
 #define BT_QCA_BAUD_OPCODE      0xfc48u /* the UART's speed: one byte, BT_QCA_BAUD_* */
 #define BT_QCA_COMMAND_MOST     (4 + 2 + BT_QCA_SEGMENT)        /* a segment's H4 command, whole */
+
+#define BT_QCA_VERSION_EVENT    0x02    /* a WCN3990's vendor event with its version (btqca.h, EDL_APP_VER_RES_EVT) */
+#define BT_QCA_SEGMENT_EVENT    0x04    /* ... with what became of a segment (EDL_TVL_DNLD_RES_EVT) */
 
 /* The UART speeds a Qualcomm controller is told by number (btqca.h, enum qca_baudrate) */
 #define BT_QCA_BAUD_115200      0
@@ -219,6 +229,10 @@ bt_qca_segment_answer(const uint8_t *event, unsigned n)
 {
 	uint8_t code = 0xff;
 
+	/* a WCN3990's: 04 ff 03, the code, its number, the result (btqca.c, struct tlv_seg_resp) */
+	if (n == 6 && event[1] == 0xff && bt_qca_answer(event, n, BT_QCA_OPCODE, BT_QCA_SEGMENT_EVENT, &code) != 0) {
+		return code == 0 && event[5] == 0 ? 1 : -1;
+	}
 	if (bt_qca_answer(event, n, BT_QCA_OPCODE, BT_QCA_TLV_REQUEST, &code) == 0) {
 		/* a Command Complete of 0xfc00 with nothing after its status: the older chips' plain answer */
 		if (n == 7 && event[0] == 4 && event[1] == 0x0e && event[2] == 4 && event[4] == (uint8_t)BT_QCA_OPCODE &&
@@ -237,7 +251,8 @@ struct bt_qca_version {
 
 /*
  * The answer to the version request (0xfc00, 0x19): true and *V when EVENT is it. In a Command Complete (the WCN3991
- * on) one byte more comes before the version (btqca.c: rlen + 1, edl->data + 1) -- a WCN6750 says 0x0c there.
+ * on) one byte more comes before the version (btqca.c: rlen + 1, edl->data + 1) -- a WCN6750 says 0x0c there. A
+ * WCN3990's vendor event has the version alone: 04 ff 0e 00 02 and its 12 bytes.
  */
 static inline bool
 bt_qca_version_answer(const uint8_t *event, unsigned n, struct bt_qca_version *v)
@@ -247,6 +262,9 @@ bt_qca_version_answer(const uint8_t *event, unsigned n, struct bt_qca_version *v
 
 	if (at == 8) {
 		at++;
+	}
+	if (at == 0 && n == 17 && event[1] == 0xff) {
+		at = bt_qca_answer(event, n, BT_QCA_OPCODE, BT_QCA_VERSION_EVENT, &code);
 	}
 	if (at == 0 || code != 0 || n < at + 12) {
 		return false;
@@ -258,7 +276,7 @@ bt_qca_version_answer(const uint8_t *event, unsigned n, struct bt_qca_version *v
 	return true;
 }
 
-/* The two hexadecimal digits of the firmware's file names (msbtfw%02x.mbn, msnv%02x.bin), from the ROM version */
+/* The two hexadecimal digits of the firmware's file names (msbtfw%02x.mbn, crnv%02x.bin), from the ROM version */
 static inline uint8_t
 bt_qca_rom_digits(const struct bt_qca_version *v)
 {
@@ -273,6 +291,7 @@ bt_qca_rom_digits(const struct bt_qca_version *v)
  * NVM this understands (nothing is changed then).
  */
 #define BT_QCA_NVM_KEEP_DEEP_SLEEP 0x1u     /* (bt_qca_nvm_fit's LEAVE) tag 27 left as the file has it */
+#define BT_QCA_NVM_SPEED_THIRD     0x2u     /* (the same argument) a WCN3990's: tag 17 has the speed in its third byte */
 
 static inline int
 bt_qca_nvm_fit(uint8_t *nvm, uint32_t size, uint8_t baud, const uint8_t *address, char *said, unsigned room, unsigned leave)
@@ -309,17 +328,18 @@ bt_qca_nvm_fit(uint8_t *nvm, uint32_t size, uint8_t baud, const uint8_t *address
 		if (i + 12 + n > length) {
 			return -1;
 		}
-		if (id == 17 && n >= 2) {
-			uint8_t before0 = data[0], before1 = data[1];
+		if (id == 17 && n >= (leave & BT_QCA_NVM_SPEED_THIRD ? 3 : 2)) {
+			unsigned speed = leave & BT_QCA_NVM_SPEED_THIRD ? 2 : 1;
+			uint8_t before0 = data[0], before1 = data[speed];
 
 			data[0] &= (uint8_t)~0x80;
-			data[1] = baud;
-			if (data[0] != before0 || data[1] != before1) {
+			data[speed] = baud;
+			if (data[0] != before0 || data[speed] != before1) {
 				changed++;
 			}
 			if (said != NULL && used < room) {
 				used += (unsigned)snprintf(said + used, room - used, "tag 17 (transport) %02x %02x -> %02x %02x; ",
-				    before0, before1, data[0], data[1]);
+				    before0, before1, data[0], data[speed]);
 			}
 		} else if (id == 27 && n >= 1 && !(leave & BT_QCA_NVM_KEEP_DEEP_SLEEP)) {
 			uint8_t before = data[0];
