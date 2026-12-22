@@ -8,9 +8,9 @@
 	description = "Xiaomi Redmi Note 9S";
 	soc = "sm7125";
 
-	// Both drivers know this phone's kind of hardware (the OSM's layout; a power-on block with the keys in bits 0 and
+	// These drivers know this phone's kind of hardware (the OSM's layout; a power-on block with the keys in bits 0 and
 	// 1), and both blocks work under the iOS 16.5 port at these addresses. Everything else waits: see README.md.
-	features = "cpufreq-epss", "buttons-pmic";
+	features = "cpufreq-epss", "buttons-pmic", "adsp";
 
 	// The light is the PM6150L's WLED (drivers/board/miatoll_wled.c).
 	backlight {
@@ -28,6 +28,14 @@
 		pon-name = "the PM6150's power-on block";
 		volume-up = <0x4c1>;
 		volume-up-name = "GPIO2 of the PM6150L";
+	};
+
+	// The audio DSP (adsp=1), for the speaker (sound=4): the phone's own adsp.mdt and its parts go into firmware/miatoll/fw/.
+	// The image is linked elsewhere (0x90b00000) and relocated to the memory Android reserves for it.
+	adsp {
+		firmware = "fw";
+		memory = <0x91100000>;          // pil_adsp_region@91100000
+		memory-size = <0x02800000>;
 	};
 
 	rtc {

@@ -90,6 +90,7 @@
 #include "smmu.h"
 #include "cache.h"
 #include "board.h"
+#include "miatoll.h"
 #include "log.h"
 #include "time.h"
 
@@ -163,6 +164,17 @@ put(struct block *b, const char *name, uint32_t offset, uint32_t value)
 	wr(b->base + offset, value);
 }
 
+/*
+ * miatoll (the Redmi Note 9S family, SM7125): its speaker is one TAS2562 on the tertiary MI2S interface (dt:
+ * qcom,msm-dai-q6-mi2s-tert, the sound card's qcom,tert-mi2s-gpios; the amplifier: board/miatoll_speaker.c), not two
+ * Awinic amplifiers on a TDM: AFE port 0x1004 (TERTIARY_MI2S_RX) with an I2S configuration and no group, the
+ * interface's bit clock 0x104 (TER_MI2S_IBIT), the pins GPIO 63 (bit clock), 64 (word select), 65 (data out) and 66
+ * (data in) of the TLMM's north tile, function mi2s_2, and the DSP's view of our memory through stream 0x1001 (dt:
+ * iommus of qcom,msm-audio-ion), which its smmu { } says. From the iOS 16.5 port that plays through it.
+ */
+static bool miatoll;
+#define MIATOLL_TLMM_NORTH      0x03900000u
+
 /* ---- the TDM pins ------------------------------------------------------------------------------------- */
 
 static struct block tlmm = { "pin controller", 0, 0x100000 };   /* where: the SoC file's pins { }, at the start */
@@ -188,6 +200,17 @@ static struct {
 	{ .what = "data in", .cfg = CFG_8MA, .io = 0 },
 	{ .what = "data out", .cfg = CFG_8MA, .io = 0 },
 };
+/* miatoll's (dt: tert_i2s_*_active; pinctrl-atoll.c: mi2s_2 is function 3 on GPIO 63, 2 on 64 to 66), function and all */
+static const struct {
+	unsigned pin;
+	const char *what;
+	uint32_t cfg, io;
+} miatoll_pins[TDM_PINS] = {
+	{ 63, "bit clock", 3u << 2 | CFG_8MA | CFG_OUTPUT, 2 },
+	{ 64, "word select", 2u << 2 | CFG_8MA | CFG_OUTPUT, 2 },
+	{ 65, "data out, SD0", 2u << 2 | CFG_8MA, 0 },
+	{ 66, "data in, SD1", 2u << 2 | CFG_8MA | CFG_OUTPUT, 2 },
+};
 static uint32_t found_cfg[TDM_PINS], found_io[TDM_PINS];
 static bool pins_taken;
 
@@ -195,7 +218,14 @@ static void
 pins_on(void)
 {
 	for (unsigned i = 0; i < TDM_PINS; i++) {
-		tdm_pins[i].pin = darwin_board()->speaker.sound_pin[i];
+		if (miatoll) {
+			tdm_pins[i].pin = miatoll_pins[i].pin;
+			tdm_pins[i].what = miatoll_pins[i].what;
+			tdm_pins[i].cfg = miatoll_pins[i].cfg;
+			tdm_pins[i].io = miatoll_pins[i].io;
+		} else {
+			tdm_pins[i].pin = darwin_board()->speaker.sound_pin[i];
+		}
 		snprintf(tdm_pins[i].name, sizeof(tdm_pins[i].name), "gpio%u (%s)", tdm_pins[i].pin, tdm_pins[i].what);
 	}
 	for (unsigned i = 0; i < TDM_PINS; i++) {
@@ -205,7 +235,8 @@ pins_on(void)
 	pins_taken = true;
 	for (unsigned i = 0; i < TDM_PINS; i++) {
 		put(&tlmm, tdm_pins[i].name, GPIO_IO(tdm_pins[i].pin), tdm_pins[i].io);
-		put(&tlmm, tdm_pins[i].name, GPIO_CFG(tdm_pins[i].pin), tdm_pins[i].cfg | (uint32_t)darwin_board()->speaker.sound_function << 2);
+		put(&tlmm, tdm_pins[i].name, GPIO_CFG(tdm_pins[i].pin), tdm_pins[i].cfg |
+		    (miatoll ? 0 : (uint32_t)darwin_board()->speaker.sound_function << 2));
 	}
 }
 
@@ -314,12 +345,18 @@ command(const char *what, uint8_t service, uint16_t port, uint32_t opcode, const
  * vendor's kernel has it, the port's number + 0x100).
  */
 #define TDM                     ((uint32_t)darwin_board()->speaker.tdm)
-#define PORT                    (0x9000u + 0x10u * TDM)         /* *_TDM_RX_0 */
+#define PORT                    ((uint16_t)(miatoll ? 0x1004u : 0x9000u + 0x10u * TDM))        /* *_TDM_RX_0; miatoll: TERTIARY_MI2S_RX */
 #define GROUP                   (PORT + 0x100u)                 /* *_TDM_RX */
 #define GROUP_OTHER_PORT        (PORT + 2u)                     /* *_TDM_RX_1 */
 #define PORT_INVALID            0xffff
 #define CLOCK_TDM_IBIT          (0x200u + 2u * TDM)             /* Q6AFE_LPASS_CLK_ID_*_TDM_IBIT */
 #define CLOCK_INVERT_COUPLE_NO  4
+#define CLOCK_TER_MI2S_IBIT     0x104
+#define CLOCK_COUPLE_NO         1
+#define AFE_PARAM_ID_I2S_CONFIG 0x0001020du
+#define I2S_SD0                 1
+#define I2S_STEREO              1
+#define I2S_WS_INTERNAL         1
 #define RATE                    48000
 #define SLOTS                   2
 #define SLOT_BITS               32
@@ -353,6 +390,13 @@ struct afe_tdm {
 	uint32_t version, channels, rate, bits;
 	uint16_t data_format, sync_mode, sync_source, slots, data_out, invert_sync, data_delay, slot_bits;
 	uint32_t slot_mask;
+} __attribute__((packed));
+
+struct afe_i2s {
+	uint32_t version;
+	uint16_t bits, lines, stereo, ws_source;
+	uint32_t rate;
+	uint16_t data_format, reserved;
 } __attribute__((packed));
 
 struct afe_slot_mapping {
@@ -403,6 +447,12 @@ afe_clock(bool on)
 {
 	struct afe_clock_set clock = { 1, CLOCK_TDM_IBIT, RATE * SLOT_BITS * SLOTS, CLOCK_INVERT_COUPLE_NO, 0, on };
 
+	if (miatoll) {
+		clock.id = CLOCK_TER_MI2S_IBIT;
+		clock.attribute = CLOCK_COUPLE_NO;
+		return afe_service_param(on ? "the tertiary MI2S bit clock (0x104) at 3.072 MHz, on" : "the MI2S bit clock, off",
+		           AFE_MODULE_CLOCK_SET, AFE_PARAM_ID_CLOCK_SET, &clock, sizeof(clock));
+	}
 	return afe_service_param(on ? "the TDM bit clock at 3.072 MHz, on" : "the TDM bit clock, off", AFE_MODULE_CLOCK_SET,
 	           AFE_PARAM_ID_CLOCK_SET, &clock, sizeof(clock));
 }
@@ -424,6 +474,19 @@ afe_on(void)
 		                            .offsets = { 0, 4, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff } };
 	uint16_t start[2] = { PORT, 0 };
 
+	if (miatoll) {
+		struct afe_i2s i2s = { .version = 1, .bits = PORT_BITS, .lines = I2S_SD0, .stereo = I2S_STEREO,
+			               .ws_source = I2S_WS_INTERNAL, .rate = RATE, .data_format = 0, .reserved = 0 };
+
+		announce("the DSP is asked for the tertiary MI2S interface's bit clock, the port and its start (AFE)");
+		clock_on = afe_clock(true);
+		if (!clock_on || !afe_port_param("the port 0x1004: I2S, 2 channels of 32 bits at 48 kHz on SD0, the word select ours",
+		    AFE_MODULE_AUDIO_DEV_INTERFACE, AFE_PARAM_ID_I2S_CONFIG, &i2s, sizeof(i2s))) {
+			return false;
+		}
+		port_on = command("the port 0x1004, started", APR_SVC_AFE, 0, AFE_PORT_CMD_DEVICE_START, start, sizeof(start), 0, NULL);
+		return port_on;
+	}
 	say("sound: the amplifiers' TDM interface: %u (speaker { } tdm), its port %#x in group %#x (with %#x), its bit clock %#x\n", TDM,
 	    PORT, GROUP, GROUP_OTHER_PORT, CLOCK_TDM_IBIT);
 	announce("the DSP is asked for the TDM interface's bit clock, the group, the port and its start (AFE)");
@@ -1428,7 +1491,7 @@ sound_thread(__unused void *parameter, __unused wait_result_t result)
 		    "the port and a stream with a test tone, the amplifiers off" :
 		    "the port, a stream with a test tone, and the amplifiers", seconds);
 	}
-	if (level >= 3) {
+	if (level >= 3 && !miatoll) {           /* (miatoll's TAS2562 takes no configuration file) */
 		acf = darwin_adsp_fw_file("aw882xx_acf.bin", &acf_size);
 		if (acf == NULL) {
 			say("sound: no aw882xx_acf.bin in fw/ of the small image nor /fw of the root: put the phone's "
@@ -1446,7 +1509,8 @@ sound_thread(__unused void *parameter, __unused wait_result_t result)
 		ok = false;
 		darwin_adsp_apr_events(events);
 	}
-	announce("the TDM pins (the board's speaker { } sound-pins) to the interface, as Android's active state has them");
+	announce(miatoll ? "the MI2S pins (GPIO 63 to 66) to the interface, as Android's active state has them" :
+	    "the TDM pins (the board's speaker { } sound-pins) to the interface, as Android's active state has them");
 	pins_on();
 	if (!afe_on()) {
 		goto out;
@@ -1472,7 +1536,9 @@ sound_thread(__unused void *parameter, __unused wait_result_t result)
 		if (!darwin_speaker_prepare(acf, acf_size)) {
 			goto out;
 		}
-		darwin_adsp_fw_free(acf, acf_size);
+		if (acf != NULL) {
+			darwin_adsp_fw_free(acf, acf_size);
+		}
 		acf = NULL;
 		if (stopping) {
 			/* (the run ended while this was being set up: take_down() waits for the lock, and puts it all back) */
@@ -1537,18 +1603,19 @@ darwin_sound_dsp_up(void)
 	if (!PE_parse_boot_argn("sound", &level, sizeof(level)) || level == 0) {
 		return;
 	}
-	if (!darwin_board_has(DARWIN_HAS_SPEAKER_AW88261)) {
+	miatoll = darwin_is_miatoll();
+	if (!miatoll && !darwin_board_has(DARWIN_HAS_SPEAKER_AW88261)) {
 		/* what the DSP is told here is for those amplifiers and their wiring */
 		say("sound: disabled: this board's board.dts lists no \"speaker-aw88261\"\n");
 		level = 0;
 		return;
 	}
-	if (darwin_board()->pins.tlmm == 0 || darwin_board()->smmu.apps == 0) {
+	if ((!miatoll && darwin_board()->pins.tlmm == 0) || darwin_board()->smmu.apps == 0) {
 		say("sound: disabled: the SoC file does not say where the pins and the SMMU are (pins { }, smmu { })\n");
 		level = 0;
 		return;
 	}
-	tlmm.phys = darwin_board()->pins.tlmm;
+	tlmm.phys = miatoll ? MIATOLL_TLMM_NORTH : darwin_board()->pins.tlmm;
 	apps_smmu.phys = darwin_board()->smmu.apps;
 	if (level > 4) {
 		level = 4;

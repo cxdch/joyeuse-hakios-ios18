@@ -79,6 +79,7 @@
 #include <sys/board/audio.h>
 
 #include "kernel.h"
+#include "miatoll.h"
 #include "board.h"
 #include "log.h"
 
@@ -689,6 +690,9 @@ faulty(struct amplifier *a, uint16_t *status)
 bool
 darwin_speaker_prepare(const uint8_t *acf, uint64_t size)
 {
+	if (darwin_is_miatoll()) {
+		return miatoll_speaker_prepare(acf, size);
+	}
 	if (!darwin_board_has(DARWIN_HAS_SPEAKER_AW88261) || darwin_board()->pins.tlmm == 0) {
 		say("speaker: not on this board: its board.dts lists no \"speaker-aw88261\", or its SoC file has no pins { }\n");
 		return false;
@@ -787,6 +791,9 @@ darwin_speaker_prepare(const uint8_t *acf, uint64_t size)
 bool
 darwin_speaker_start(void)
 {
+	if (darwin_is_miatoll()) {
+		return miatoll_speaker_start();
+	}
 	/*
 	 * Both prepared, before either is started. A preparing that stopped at the second (another chip there, its fuses
 	 * not read) leaves the first prepared and not broken: asked to start, the first would be powered up and unmuted,
@@ -869,6 +876,9 @@ darwin_speaker_volume(uint32_t below, uint32_t step_ms)
 {
 	uint16_t status;
 
+	if (darwin_is_miatoll()) {
+		return miatoll_speaker_volume(below, step_ms);
+	}
 	for (unsigned i = 0; i < 2; i++) {
 		struct amplifier *a = &amplifiers[i];
 		uint32_t target = below > VOLUME_LOWEST ? VOLUME_LOWEST : a->volume_at + below;
@@ -922,6 +932,9 @@ darwin_speaker_volume(uint32_t below, uint32_t step_ms)
 bool
 darwin_speaker_healthy(void)
 {
+	if (darwin_is_miatoll()) {
+		return miatoll_speaker_healthy();
+	}
 	for (unsigned i = 0; i < 2; i++) {
 		struct amplifier *a = &amplifiers[i];
 		uint16_t status;
@@ -968,6 +981,9 @@ darwin_speaker_monitor(bool tell)
 {
 	uint32_t wanted = 0;
 
+	if (darwin_is_miatoll()) {
+		return miatoll_speaker_monitor(tell);
+	}
 	for (unsigned i = 0; i < 2; i++) {
 		struct amplifier *a = &amplifiers[i];
 		uint16_t vbat = 0, temp = 0, pvdd = 0, isn = 0, vsn = 0;
@@ -1012,6 +1028,10 @@ darwin_speaker_monitor(bool tell)
 void
 darwin_speaker_stop(void)
 {
+	if (darwin_is_miatoll()) {
+		miatoll_speaker_stop();
+		return;
+	}
 	if (broken) {
 		power_down_again();     /* (already powered down, but for one that was not read back so) */
 		return;
@@ -1051,6 +1071,10 @@ darwin_speaker_quiesce(void)
 	bool any = false, interrupted;
 	struct i2c_gpio as_found;
 
+	if (darwin_is_miatoll()) {
+		miatoll_speaker_quiesce();
+		return;
+	}
 	for (unsigned i = 0; i < 2; i++) {
 		any |= amplifiers[i].started || amplifiers[i].down_pending;
 	}

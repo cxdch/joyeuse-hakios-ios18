@@ -104,6 +104,7 @@
 #include "scm.h"
 #include "cache.h"
 #include "board.h"
+#include "miatoll.h"
 #include "time.h"
 
 /* What the Wi-Fi's DSP and this one both use (board/wifi.c). */
@@ -452,6 +453,43 @@ static struct block aoss = { "mailbox", 0, 0x400 };              /* where: the S
 
 static struct block ipcc = { "ipcc", 0, 0x1000 };                /* where: the SoC file's ipc { }, at the start */
 
+/*
+ * miatoll (SM7125) has no IPCC. A doorbell there is a bit of one register of the APCS global block, which its ipc { }
+ * names instead (dt: mailbox@17C00000, qcom,atoll-apcs-hmss-global, IPC at 0xc): bit 0 the always-on processor
+ * (qcom,qmp-aop's irq-reg-base and irq-mask), bits 8 and 10 the audio DSP's GLINK and SMP2P (dt: the mboxes of
+ * qcom,glink/adsp and qcom,smp2p-adsp). The audio DSP's own rings come as interrupts nobody here takes: nothing is heard
+ * of them (heard() is "nobody"), and the steps look at the shared memory for what it has done, as they do anyway.
+ */
+#define APCS_IPC                0x0c
+static bool bells_apcs;                 /* the board is miatoll: set at the start */
+
+static void
+ring(uint32_t whom)
+{
+	if (bells_apcs) {
+		unsigned bit = whom >> 16 == IPCC_AOP ? 0 : (whom & 0xffff) == IPCC_GLINK ? 8 : 10;
+
+		wr(ipcc.base + APCS_IPC, 1u << bit);
+	} else {
+		wr(ipcc.base + IPCC_SEND, whom);
+	}
+}
+
+static uint32_t
+heard(void)
+{
+	return bells_apcs ? IPCC_NOBODY : rd(ipcc.base + IPCC_RECEIVED);
+}
+
+/* A signal of IPCC's listened for, cleared or no longer listened for: the APCS register has nothing of the kind. */
+static void
+bell_set(const char *name, uint32_t offset, uint32_t value)
+{
+	if (!bells_apcs) {
+		put(&ipcc, name, offset, value);
+	}
+}
+
 static struct {
 	uint32_t glink, smp2p, said;
 	uint64_t since;
@@ -466,7 +504,7 @@ static void
 doorbells(void)
 {
 	for (unsigned i = 0; i < 8; i++) {
-		uint32_t who = rd(ipcc.base + IPCC_RECEIVED);
+		uint32_t who = heard();
 
 		if (who == IPCC_NOBODY || who >> 16 != IPCC_LPASS) {
 			return;
@@ -501,7 +539,7 @@ mailbox_wait(uint32_t offset, uint32_t value, uint32_t ms)
 static void
 ring_aop(void)
 {
-	wr(ipcc.base + IPCC_SEND, IPCC_AOP << 16 | 0);
+	ring(IPCC_AOP << 16 | 0);
 }
 
 /* Linux's qmp_open(), as board/wifi.c does it; what is done already is found done. Under the mailbox's lock. */
@@ -768,7 +806,7 @@ step_survey(void)
 	    smem_item(479, &size) ? "there" : "NOT THERE", smem_item(480, &size) ? "there" : "not there (the DSP makes it)");
 	show_crash_reason();
 	need(&ipcc);
-	printf("adsp: %u: the doorbells say %#x\n", step, rd(ipcc.base + IPCC_RECEIVED));
+	printf("adsp: %u: the doorbells say %#x\n", step, heard());
 	return smem_partition(SMEM_US, SMEM_ADSP, &size, &size) != 0;
 }
 
@@ -935,7 +973,7 @@ step_firmware(void)
 	struct elf_segment segment;
 	const uint8_t *header;
 	uint64_t size = 0, files = 0;
-	uint32_t count, hashes = 0, lowest = ~0u, highest = 0;
+	uint32_t count, hashes = 0, lowest = ~0u, highest = 0, linked = ~0u;
 
 	announce("find the audio DSP's image in the small image or on the root, and check it against its own header");
 	image_forget();
@@ -953,6 +991,20 @@ step_firmware(void)
 		    size, size >= 46 && memcmp(header, "\177ELF", 4) == 0 ? header[44] | header[45] << 8 : 0, MAX_SEGMENTS);
 		goto fail;
 	}
+	/*
+	 * Where the image was linked: its lowest segment. A relocatable image (miatoll's is linked at 0x90b00000, its
+	 * Android reserves 0x91100000) is loaded as Linux's qcom_mdt_load() loads one, each segment at its distance from
+	 * that lowest one into the DSP's memory; TrustZone is told the memory, and relocates it.
+	 */
+	for (uint32_t i = 0; i < count; i++) {
+		mdt_segment(header, i, &segment);
+		if (mdt_loaded(&segment) && segment.paddr < linked) {
+			linked = segment.paddr;
+		}
+	}
+	if (linked != ADSP_MEMORY) {
+		printf("adsp: %u: the image is linked at %#x and goes to %#x\n", step, linked, ADSP_MEMORY);
+	}
 	for (uint32_t i = 0; i < count; i++) {
 		char name[16];
 
@@ -960,6 +1012,7 @@ step_firmware(void)
 		if (!mdt_loaded(&segment)) {
 			continue;
 		}
+		segment.paddr = segment.paddr - linked + ADSP_MEMORY;
 		if (!mdt_within(&segment, ADSP_MEMORY, ADSP_MEMORY_SIZE)) {
 			printf("adsp: %u: segment %u (%#x, %#x bytes) is not within the DSP's memory\n", step, i, segment.paddr,
 			    segment.memory_size);
@@ -1093,7 +1146,7 @@ dsp_listen(const struct smp2p *theirs)
 		    step, theirs->flags, smp2p_restart_acked);
 		smem_poke(our_item + SMP2P_AT_FLAGS, (ours.flags & ~SMP2P_RESTART_ACK) | (smp2p_restart_acked ? SMP2P_RESTART_ACK : 0));
 		darwin_barrier();
-		wr(ipcc.base + IPCC_SEND, IPCC_LPASS << 16 | IPCC_SMP2P);
+		ring(IPCC_LPASS << 16 | IPCC_SMP2P);
 	}
 }
 
@@ -1131,7 +1184,7 @@ dsp_ask_to_stop(uint32_t bound_ms)
 	snprintf(last_write, sizeof(last_write), "step %u asked the audio DSP to stop", step);
 	smem_poke(value_at, ours.entry[entry].value | DSP_STOP);
 	darwin_barrier();
-	wr(ipcc.base + IPCC_SEND, IPCC_LPASS << 16 | IPCC_SMP2P);
+	ring(IPCC_LPASS << 16 | IPCC_SMP2P);
 	asked = now = now_us();
 	while (now - asked < bound_ms * 1000ull) {
 		if (dsp_words(&theirs) && (dsp_state(&theirs) & (DSP_STOP_ACK | DSP_FATAL))) {
@@ -1146,7 +1199,7 @@ dsp_ask_to_stop(uint32_t bound_ms)
 	    (now - asked) % 1000, state);
 	smem_poke(value_at, ours.entry[entry].value & ~DSP_STOP);
 	darwin_barrier();
-	wr(ipcc.base + IPCC_SEND, IPCC_LPASS << 16 | IPCC_SMP2P);
+	ring(IPCC_LPASS << 16 | IPCC_SMP2P);
 	return (state & DSP_STOP_ACK) != 0;
 }
 
@@ -1172,8 +1225,8 @@ dsp_shutdown(const char *why)
 	}
 	printf("adsp: %u: THE AUDIO DSP IS SHUT DOWN\n", step);
 	need(&ipcc);
-	wr(ipcc.base + IPCC_DISABLE, IPCC_LPASS << 16 | IPCC_SMP2P);
-	wr(ipcc.base + IPCC_DISABLE, IPCC_LPASS << 16 | IPCC_GLINK);   /* (both of the two step 7 listened for) */
+	bell_set("no longer listened for", IPCC_DISABLE, IPCC_LPASS << 16 | IPCC_SMP2P);
+	bell_set("no longer listened for", IPCC_DISABLE, IPCC_LPASS << 16 | IPCC_GLINK);   /* (both of the two step 7 listened for) */
 	doorbells();
 	dsp_started = false;
 	mailbox_send("{class: image, res: load_state, name: adsp, val: off}");
@@ -1347,20 +1400,20 @@ static struct block smem_lock = { "shared memory's lock", 0, 0x1000 }; /* where:
 #define LOCK_OWNER              0x000
 #define LOCK_US                 1u
 
-/* Our item made in the partition, as Linux's qcom_smem_alloc_private() makes one (board/wifi.c: our_item_make()). */
+/* An item of ours made in the partition, as Linux's qcom_smem_alloc_private() makes one (board/wifi.c: our_item_make()). */
 static bool
-our_item_make(uint32_t partition)
+our_item_make(uint32_t partition, uint32_t item, uint32_t bytes)
 {
 	struct smem_partition header;
 	struct smem_entry entry;
-	const uint32_t item_size = (sizeof(struct smp2p) + 7) & ~7u, need_bytes = sizeof(entry) + item_size;
+	const uint32_t item_size = (bytes + 7) & ~7u, need_bytes = sizeof(entry) + item_size;
 	uint32_t owner = ~0u, at;
 	bool made = false;
 
 	lck_mtx_lock(&darwin_smem_alloc_lock);         /* (the Wi-Fi's start allocates under the same hardware lock) */
 	need(&smem_lock);
 	printf("adsp: %u: about to take the lock (%#x), write an entry for item %u with %u bytes behind it at the partition's mark, "
-	    "move the mark by %u, and release the lock\n", step, smem_lock.phys + LOCK_OWNER, ITEM_SMP2P_OURS, item_size, need_bytes);
+	    "move the mark by %u, and release the lock\n", step, smem_lock.phys + LOCK_OWNER, item, item_size, need_bytes);
 	snprintf(last_write, sizeof(last_write), "step %u took the shared memory's lock", step);
 	for (uint32_t ms = 0; ms <= 1000; ms++) {
 		wr(smem_lock.base + LOCK_OWNER, LOCK_US);
@@ -1381,7 +1434,7 @@ our_item_make(uint32_t partition)
 		goto out;
 	}
 	for (at = sizeof(header); at < header.free_uncached;) {
-		if (!smem_peek(partition + at, &entry, sizeof(entry)) || entry.canary != SMEM_CANARY || entry.item == ITEM_SMP2P_OURS ||
+		if (!smem_peek(partition + at, &entry, sizeof(entry)) || entry.canary != SMEM_CANARY || entry.item == item ||
 		    entry.size > header.size) {
 			break;
 		}
@@ -1396,9 +1449,9 @@ our_item_make(uint32_t partition)
 		printf("adsp: %u: no room: %u bytes wanted, %u free: nothing is written\n", step, need_bytes, header.free_cached - at);
 		goto out;
 	}
-	smem_poke(partition + at, SMEM_CANARY | ITEM_SMP2P_OURS << 16);
+	smem_poke(partition + at, SMEM_CANARY | item << 16);
 	smem_poke(partition + at + 4, item_size);
-	smem_poke(partition + at + 8, item_size - (uint32_t)sizeof(struct smp2p));
+	smem_poke(partition + at + 8, item_size - bytes);
 	smem_poke(partition + at + 12, 0);
 	darwin_barrier();
 	smem_poke(partition + __offsetof(struct smem_partition, free_uncached), at + need_bytes);
@@ -1431,7 +1484,7 @@ step_our_item(void)
 		printf("adsp: %u: item %u is there, at %#lx: a kernel before this one made it, and it is used again\n", step,
 		    ITEM_SMP2P_OURS, SMEM_PHYS + our_item);
 	} else {
-		if (!our_item_make(partition)) {
+		if (!our_item_make(partition, ITEM_SMP2P_OURS, sizeof(struct smp2p))) {
 			return false;
 		}
 		our_item = our_item_find();
@@ -1460,7 +1513,7 @@ step_our_item(void)
 	darwin_barrier();
 	smp2p_agreed = smp2p_restart_acks = smp2p_restart_acked = false;
 	need(&ipcc);
-	wr(ipcc.base + IPCC_SEND, IPCC_LPASS << 16 | IPCC_SMP2P);
+	ring(IPCC_LPASS << 16 | IPCC_SMP2P);
 	if (!smem_peek(our_item, &ours, sizeof(ours)) || ours.magic != SMP2P_MAGIC || smp2p_entry(&ours, OUR_ENTRY_STOP) < 0) {
 		printf("adsp: %u: OUR ITEM DOES NOT READ BACK AS WRITTEN\n", step);
 		return false;
@@ -1499,20 +1552,35 @@ step_start(void)
 	announce("listen for the audio DSP's doorbells, ask RPMh for its rails, tell the always-on processor that its image is "
 	    "loaded, and ask TrustZone to authenticate the image and let the DSP out of reset");
 	need(&ipcc);
-	for (unsigned i = 0; i < 8 && (rang = rd(ipcc.base + IPCC_RECEIVED)) != IPCC_NOBODY && rang >> 16 == IPCC_LPASS; i++) {
-		put(&ipcc, "heard", IPCC_CLEAR, rang);
+	for (unsigned i = 0; i < 8 && (rang = heard()) != IPCC_NOBODY && rang >> 16 == IPCC_LPASS; i++) {
+		bell_set("heard", IPCC_CLEAR, rang);
 	}
-	put(&ipcc, "listened for", IPCC_ENABLE, IPCC_LPASS << 16 | IPCC_SMP2P);
-	put(&ipcc, "listened for", IPCC_ENABLE, IPCC_LPASS << 16 | IPCC_GLINK);
+	bell_set("listened for", IPCC_ENABLE, IPCC_LPASS << 16 | IPCC_SMP2P);
+	bell_set("listened for", IPCC_ENABLE, IPCC_LPASS << 16 | IPCC_GLINK);
 	bzero(&doorbell, sizeof(doorbell));
 	lck_mtx_lock(&dsp_lock);
-	if (!rails(384)) {
-		lck_mtx_unlock(&dsp_lock);
-		return false;
+	{
+		/*
+		 * adsp_rails=0: the DSP started without our request for its rails, on whatever level they are at. On miatoll that
+		 * is the rule, unless adsp_rails=1: its DSP asks for its own power at once (bit 2 of "slave-kernel", 25 to 160 ms
+		 * after the start), and our request stopped the phone dead the first time it was made (iOS 16.5 port).
+		 */
+		uint32_t want = bells_apcs ? 0 : 1;
+
+		PE_parse_boot_argn("adsp_rails", &want, sizeof(want));
+		if (want == 0) {
+			printf("adsp: %u: the rails are not asked for (adsp_rails=0)\n", step);
+		} else if (!rails(384)) {
+			lck_mtx_unlock(&dsp_lock);
+			return false;
+		} else {
+			rails_asked = true;
+		}
 	}
-	rails_asked = true;
 	if (!mailbox_send("{class: image, res: load_state, name: adsp, val: on}")) {
-		rails(0);
+		if (rails_asked) {
+			rails(0);
+		}
 		rails_asked = false;
 		lck_mtx_unlock(&dsp_lock);
 		return false;
@@ -1525,7 +1593,9 @@ step_start(void)
 		printf("adsp: %u: TRUSTZONE DOES NOT START THE AUDIO DSP: the call returns %d, its answer is %#llx\n", step, result,
 		    answer);
 		mailbox_send("{class: image, res: load_state, name: adsp, val: off}");
-		rails(0);
+		if (rails_asked) {
+			rails(0);
+		}
 		rails_asked = false;
 		lck_mtx_unlock(&dsp_lock);
 		return false;
@@ -1776,7 +1846,7 @@ glink_put(const void *first, uint32_t first_length, const void *second, uint32_t
 	darwin_barrier();
 	smem_poke(glink.descriptor + GLINK_OUR_HEAD, glink_queue_after(head, padded, glink.ours_size));
 	darwin_barrier();
-	wr(ipcc.base + IPCC_SEND, IPCC_LPASS << 16 | IPCC_GLINK);
+	ring(IPCC_LPASS << 16 | IPCC_GLINK);
 	glink.said++;
 	return true;
 }
@@ -2045,7 +2115,7 @@ glink_pump(void)
 		}
 		case GLINK_READ_NOTIFY:
 			glink_advance(length);
-			wr(ipcc.base + IPCC_SEND, IPCC_LPASS << 16 | IPCC_GLINK);
+			ring(IPCC_LPASS << 16 | IPCC_GLINK);
 			break;
 		case GLINK_CLOSE:
 			glink_advance(length);
@@ -2251,6 +2321,136 @@ qrtr_tell(uint32_t service, uint32_t instance, uint32_t node, uint32_t port, boo
 	}
 }
 
+/*
+ * The service registry's locator (Linux's pd-mapper, QMI service 64), for the DSP: on miatoll (SM7125) the audio services
+ * live in a protection domain of their own, msm/adsp/audio_pd, and the DSP asks the application processor where the
+ * domains are before it brings them up. Answered from this phone's own registry files (adspr.jsn, adsps.jsn, adspua.jsn
+ * beside its firmware), as board/mpss.c answers the modem from the modem's.
+ */
+#define SERVREG_SERVICE         64
+#define SERVREG_INSTANCE        257             /* what pd-mapper publishes: version 1, instance 1 */
+#define SERVREG_PORT            0x4040u         /* our port for it */
+#define SERVREG_GET_DOMAIN_LIST 0x21
+#define SERVREG_PFR             0x24
+#define QMI_REQUEST             0
+#define QMI_RESPONSE            2
+
+static const struct {
+	const char *service, *domain;
+	uint32_t instance;
+} servreg_map[] = {
+	{ "tms/servreg", "msm/adsp/root_pd", 74 }, { "tms/servreg", "msm/adsp/sensor_pd", 74 },
+	{ "tms/servreg", "msm/adsp/audio_pd", 74 }, { "avs/audio", "msm/adsp/audio_pd", 74 },
+};
+static uint32_t servreg_requests;
+
+static const uint8_t *
+qmi_tlv(const uint8_t *m, size_t length, uint8_t type, uint16_t *size)
+{
+	for (size_t at = 7; at + 3 <= length;) {
+		uint16_t n = (uint16_t)(m[at + 1] | m[at + 2] << 8);
+
+		if (at + 3 + n > length) {
+			return NULL;
+		}
+		if (m[at] == type) {
+			*size = n;
+			return m + at + 3;
+		}
+		at += 3 + n;
+	}
+	return NULL;
+}
+
+/* A request to our locator: where a service is (its domains and their instance), or a domain's failure noted. From the link's thread. */
+static void
+servreg_receive(uint32_t node, uint32_t port, const uint8_t *m, size_t length)
+{
+	const uint8_t *value;
+	uint8_t answer[512];
+	uint16_t message, size = 0;
+	unsigned at = 7 + 7, found = 0;
+	char wanted[64] = "";
+
+	if (length < 7 || m[0] != QMI_REQUEST) {
+		return;
+	}
+	message = (uint16_t)(m[3] | m[4] << 8);
+	servreg_requests++;
+	bzero(answer, sizeof(answer));
+	answer[0] = QMI_RESPONSE;
+	answer[1] = m[1];
+	answer[2] = m[2];
+	answer[3] = m[3];
+	answer[4] = m[4];
+	answer[7] = 2;                          /* result: success */
+	answer[8] = 4;
+	if (message == SERVREG_GET_DOMAIN_LIST) {
+		value = qmi_tlv(m, length, 1, &size);
+		if (value != NULL) {
+			snprintf(wanted, sizeof(wanted), "%.*s", (int)(size < 63 ? size : 63), (const char *)value);
+		}
+		for (unsigned i = 0; i < sizeof(servreg_map) / sizeof(servreg_map[0]); i++) {
+			found += strcmp(servreg_map[i].service, wanted) == 0;
+		}
+		/* TLV 0x10: how many domains in all; 0x11: the table's revision; 0x12: the list, each a string with a byte of
+		 * length, the instance (4 bytes), and the service data (a byte of validity, 4 bytes) -- as board/mpss.c's */
+		answer[at++] = 0x10;
+		answer[at++] = 2;
+		answer[at++] = 0;
+		answer[at++] = (uint8_t)found;
+		answer[at++] = (uint8_t)(found >> 8);
+		answer[at++] = 0x11;
+		answer[at++] = 2;
+		answer[at++] = 0;
+		answer[at++] = 1;
+		answer[at++] = 0;
+		if (found != 0) {
+			unsigned list = at;
+
+			answer[at++] = 0x12;
+			at += 2;
+			answer[at++] = (uint8_t)found;
+			for (unsigned i = 0; i < sizeof(servreg_map) / sizeof(servreg_map[0]) && at + 64 < sizeof(answer); i++) {
+				if (strcmp(servreg_map[i].service, wanted) != 0) {
+					continue;
+				}
+				answer[at++] = (uint8_t)strlen(servreg_map[i].domain);
+				memcpy(answer + at, servreg_map[i].domain, strlen(servreg_map[i].domain));
+				at += (unsigned)strlen(servreg_map[i].domain);
+				for (unsigned b = 0; b < 4; b++) {
+					answer[at++] = (uint8_t)(servreg_map[i].instance >> (8 * b));
+				}
+				answer[at++] = 0;       /* no service data */
+				at += 4;
+			}
+			answer[list + 1] = (uint8_t)(at - list - 3);
+			answer[list + 2] = (uint8_t)((at - list - 3) >> 8);
+		}
+		printf("adsp: servreg: the DSP asks where \"%s\" is: %u domain%s\n", wanted, found, found == 1 ? "" : "s");
+	} else if (message == SERVREG_PFR) {
+		value = qmi_tlv(m, length, 1, &size);
+		printf("adsp: servreg: the DSP reports a failure of \"%.*s\"\n", value ? (int)(size < 63 ? size : 63) : 0,
+		    value ? (const char *)value : "");
+	} else {
+		printf("adsp: servreg: a request this does not know (%#x)\n", message);
+		answer[10] = 1;                 /* failure */
+		answer[12] = 0x1;               /* malformed */
+	}
+	answer[5] = (uint8_t)(at - 7);
+	answer[6] = (uint8_t)((at - 7) >> 8);
+	qrtr_out_packet(QRTR_DATA, SERVREG_PORT, node, port, answer, at);
+}
+
+/* Our locator told of: to `node' and `port' (a lookup's asker, or the DSP's control port after its hello) */
+static void
+servreg_announce(uint32_t node, uint32_t port)
+{
+	struct qrtr_control server = { .command = QRTR_NEW_SERVER, .words = { SERVREG_SERVICE, SERVREG_INSTANCE, QRTR_US, SERVREG_PORT } };
+
+	qrtr_out_packet(QRTR_NEW_SERVER, QRTR_CONTROL, node, port, &server, sizeof(server));
+}
+
 static void
 qrtr_control(const struct qrtr_header *header, const struct qrtr_control *control)
 {
@@ -2275,6 +2475,9 @@ qrtr_control(const struct qrtr_header *header, const struct qrtr_control *contro
 		qrtr_hello_answered = opening;
 		error = qrtr_out_packet(QRTR_HELLO, QRTR_CONTROL, header->from_node, QRTR_CONTROL, &hello, sizeof(hello));
 		printf("adsp: qrtr: HELLO FROM NODE %u; ours to it: %s\n", header->from_node, error == 0 ? "SENT" : "NOT SENT");
+		if (bells_apcs) {
+			servreg_announce(header->from_node, QRTR_CONTROL);
+		}
 		break;
 	case QRTR_NEW_SERVER:
 		lck_mtx_lock(&qrtr_lock);
@@ -2319,13 +2522,27 @@ qrtr_control(const struct qrtr_header *header, const struct qrtr_control *contro
 			}
 		}
 		break;
-	case QRTR_NEW_LOOKUP:
-		/* the DSP looks for a service of ours (a protection domain's locator, say): there are none */
+	case QRTR_NEW_LOOKUP: {
+		/*
+		 * The DSP looks for a service of ours. On miatoll the locator (64) is told of if that is it or if any is asked for,
+		 * and the list ends with a server of all zeroes, as Linux's name service answers (net/qrtr/ns.c,
+		 * ctrl_cmd_new_lookup()); elsewhere there are none.
+		 */
+		struct qrtr_control end = { .command = QRTR_NEW_SERVER };
+		bool ours = bells_apcs && (control->words[0] == SERVREG_SERVICE || control->words[0] == 0);
+
 		if (qrtr_lookups++ < 16) {
-			tell("adsp: qrtr: the DSP looks for service %u (%#x), instance %u: nobody here offers it\n", control->words[0],
-			    control->words[0], control->words[1]);
+			tell("adsp: qrtr: the DSP looks for service %u (%#x), instance %u: %s\n", control->words[0], control->words[0],
+			    control->words[1], ours ? "the service registry's locator is here" : "nobody here offers it");
+		}
+		if (ours) {
+			servreg_announce(header->from_node, header->from_port);
+		}
+		if (bells_apcs) {
+			qrtr_out_packet(QRTR_NEW_SERVER, QRTR_CONTROL, header->from_node, header->from_port, &end, sizeof(end));
 		}
 		break;
+	}
 	default:
 		break;
 	}
@@ -2368,6 +2585,10 @@ qrtr_input(const uint8_t *data, uint32_t length)
 
 		memcpy(&control, data + at, header.size < sizeof(control) ? header.size : sizeof(control));
 		qrtr_control(&header, &control);
+		return;
+	}
+	if (bells_apcs && header.to_port == SERVREG_PORT) {
+		servreg_receive(header.from_node, header.from_port, data + at, header.size);
 		return;
 	}
 	lck_mtx_lock(&qrtr_lock);
@@ -3132,6 +3353,19 @@ step_queues(void)
 	uint32_t head, tail;
 
 	announce("find GLINK's descriptor and the two queues, and read what the audio DSP has put into its own");
+	if (!glink_find() && glink.descriptor != 0 && glink.theirs != 0 && glink.ours == 0) {
+		/*
+		 * Our queue is ours to make, as Linux's qcom_glink_smem_register() makes it (SMEM_GLINK_NATIVE_XPRT_FIFO_0, 16 KB):
+		 * miatoll's DSP makes the descriptor and its own queue and leaves ours to us.
+		 */
+		uint32_t cacheline = 0, size = 0, partition = smem_partition(SMEM_US, SMEM_ADSP, &cacheline, &size);
+
+		printf("adsp: %u: the DSP has made GLINK's descriptor and its queue; ours (item %u) is ours to make\n", step,
+		    ITEM_GLINK_OUR_QUEUE);
+		if (partition == 0 || !our_item_make(partition, ITEM_GLINK_OUR_QUEUE, 16384)) {
+			return false;
+		}
+	}
 	if (!glink_find()) {
 		printf("adsp: %u: GLINK's items are not all there, or not of a shape this knows (descriptor %#x, ours %#x of %u bytes, "
 		    "the DSP's %#x of %u)\n", step, glink.descriptor, glink.ours, glink.ours_size, glink.theirs, glink.theirs_size);
@@ -3382,6 +3616,15 @@ whole_thread(__unused void *parameter, __unused wait_result_t result)
 	for (unsigned waited = 0; waited < 300 && rootvnode == NULLVP; waited++) {
 		sleep_ms(200);
 	}
+	{
+		/* adsp_after=S: S seconds more before the DSP is touched, so that the system is up and can be watched while it comes up */
+		uint32_t after = 0;
+
+		if (PE_parse_boot_argn("adsp_after", &after, sizeof(after)) && after != 0) {
+			tell("adsp: the audio DSP is brought up %u s from now (adsp_after)\n", after);
+			sleep_ms(after * 1000);
+		}
+	}
 	run_steps();
 	for (unsigned i = 0; i < sizeof(qrtr_servers) / sizeof(qrtr_servers[0]); i++) {
 		services += qrtr_servers[i].there;
@@ -3425,6 +3668,7 @@ darwin_adsp_init(void)
 		    "ipc { }): the DSP's supplies are asked for there, and the DSP is talked to through it\n");
 		return;
 	}
+	bells_apcs = darwin_is_miatoll();
 	rsc.phys = board->rpmh.rsc;
 	aoss.phys = board->ipc.aoss;
 	ipcc.phys = board->ipc.ipcc;

@@ -105,6 +105,14 @@ void darwin_speaker_quiesce(void);
 #include "board/speaker.c"
 #undef get
 #undef put
+/* miatoll's own amplifier (board/miatoll_speaker.c), which speaker.c hands on to on that board alone: not under test here */
+bool miatoll_speaker_prepare(const uint8_t *acf __unused, uint64_t size __unused) { return false; }
+bool miatoll_speaker_start(void) { return false; }
+bool miatoll_speaker_volume(uint32_t below __unused, uint32_t step_ms __unused) { return false; }
+bool miatoll_speaker_healthy(void) { return false; }
+void miatoll_speaker_stop(void) { }
+void miatoll_speaker_quiesce(void) { }
+uint32_t miatoll_speaker_monitor(bool tell __unused) { return 0; }
 
 static int failures;
 #define CHECK(cond, ...) do { if (!(cond)) { failures++; fprintf(stderr, "FAIL %s:%d: %s: ", __FILE__, __LINE__, #cond); \

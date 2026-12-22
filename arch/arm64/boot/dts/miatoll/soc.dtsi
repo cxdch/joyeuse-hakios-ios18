@@ -33,6 +33,21 @@
 		tcs-offset = <0xd00>;
 	};
 
+	// The shared memory, the mailbox to the always-on processor and the doorbells. There is no IPCC on this SoC: "ipcc" is
+	// the APCS global block (mailbox@17C00000), whose one register rings everybody (board/adsp.c, ring()).
+	ipc {
+		aoss = <0x0c300000>;            // qcom,qmp-aop@c300000
+		ipcc = <0x17c00000>;
+		smem = <0x80900000>;            // reserved-memory smem@80900000
+		smem-size = <0x200000>;
+		smem-lock = <0x01f43000>;       // hwlocks = <&tcsr_mutex 3> of qcom,smem: syscon@1f40000, 0x1000 a lock
+	};
+
+	smmu {
+		apps = <0x15000000>;            // apps-smmu@15000000
+		audio-stream = <0x1001 0x0>;    // iommus of qcom,msm-audio-ion
+	};
+
 	thermal {
 		tsens = <0x0c263000 0x0c265000>;
 	};
