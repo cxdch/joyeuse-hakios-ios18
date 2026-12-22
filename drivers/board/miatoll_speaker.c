@@ -277,7 +277,7 @@ bus_give_back(struct bus *b)
 }
 
 static bool
-reg_read_on(struct bus *b, uint8_t reg, uint8_t *value)
+reg_read_once(struct bus *b, uint8_t reg, uint8_t *value)
 {
 	bool answered;
 
@@ -299,7 +299,7 @@ reg_read_on(struct bus *b, uint8_t reg, uint8_t *value)
 }
 
 static bool
-reg_write_on(struct bus *b, uint8_t reg, uint8_t value)
+reg_write_once(struct bus *b, uint8_t reg, uint8_t value)
 {
 	bool answered;
 
@@ -311,6 +311,56 @@ reg_write_on(struct bus *b, uint8_t reg, uint8_t value)
 	i2c_stop(b);
 	bus_give_back(b);
 	return answered;
+}
+
+/*
+ * A transaction nobody acknowledged is made again, as Linux's regmap users do: the lines are driven by hand from a thread
+ * that can lose the processor in the middle of a byte, and one write in some thousands is not taken (iOS 18, 22 December:
+ * the amplifier up, the next write unanswered, and no sound for the rest of the run).
+ */
+#define BUS_TRIES               8
+
+static uint32_t bus_again, bus_again_said;     /* transactions made again */
+
+static bool
+again(struct bus *b, uint8_t reg, unsigned tries)
+{
+	if (tries + 1 >= BUS_TRIES) {
+		return false;
+	}
+	bus_again++;
+	if (bus_again_said < 8) {
+		bus_again_said++;
+		say("speaker: register %#04x on %s was not acknowledged: again (%u of %u)\n", reg, b->name, tries + 1, BUS_TRIES - 1);
+	}
+	wait_ms(1 + tries);
+	return true;
+}
+
+static bool
+reg_read_on(struct bus *b, uint8_t reg, uint8_t *value)
+{
+	for (unsigned tries = 0;; tries++) {
+		if (reg_read_once(b, reg, value)) {
+			return true;
+		}
+		if (!again(b, reg, tries)) {
+			return false;
+		}
+	}
+}
+
+static bool
+reg_write_on(struct bus *b, uint8_t reg, uint8_t value)
+{
+	for (unsigned tries = 0;; tries++) {
+		if (reg_write_once(b, reg, value)) {
+			return true;
+		}
+		if (!again(b, reg, tries)) {
+			return false;
+		}
+	}
 }
 
 /* ---- the amplifier --------------------------------------------------------------------------------- */
@@ -337,6 +387,9 @@ reg_write_on(struct bus *b, uint8_t reg, uint8_t value)
 static uint32_t volume_now = VOLUME_FLOOR;      /* eighths of a dB under 0 dB, as the chip has it */
 static uint8_t page_now;                        /* the page the last write to TAS_PAGE chose */
 
+#define RECOVERIES_MOST         20              /* a run: a chip reset and set up again */
+static uint32_t recoveries;
+
 static void
 give_up(const char *why)
 {
@@ -344,7 +397,7 @@ give_up(const char *why)
 		return;
 	}
 	broken = true;
-	say("speaker: %s: THE AMPLIFIER IS SHUT DOWN AND HELD IN RESET (gpio%u low) for the rest of the run\n", why, PIN_RESET);
+	say("speaker: %s: THE AMPLIFIER IS SHUT DOWN AND HELD IN RESET (gpio%u low)\n", why, PIN_RESET);
 	if (bus != NULL) {
 		(void)reg_write_on(bus, TAS_PWR_CTRL, PWR_SENSE_OFF | PWR_SHUTDOWN);
 	}
@@ -445,7 +498,7 @@ find(void)
 	reset_pin(true);
 	wait_ms(5);
 	for (unsigned i = 0; i < 2; i++) {
-		if (reg_write_on(&buses[i], TAS_PAGE, 0) && reg_read_on(&buses[i], TAS_REV_ID, &rev)) {
+		if ((reg_write_once(&buses[i], TAS_PAGE, 0) || reg_write_once(&buses[i], TAS_PAGE, 0)) && reg_read_on(&buses[i], TAS_REV_ID, &rev)) {
 			bus = &buses[i];
 			say("speaker: the TAS2562 answers at %#x on %s (revision %#04x)\n", AMP_ADDRESS, bus->name, rev);
 			return true;
@@ -495,9 +548,33 @@ miatoll_speaker_prepare(__unused const uint8_t *acf, __unused uint64_t size)
 	return true;
 }
 
-/* Powered up, unmuted, at the lowest volume: only while the DSP's bit clock runs. */
-bool
-miatoll_speaker_start(void)
+/*
+ * A chip that stopped answering, out of its reset and set up again from the beginning (shut down, at the lowest volume), so
+ * that one bad moment on the bus does not end the sound of a whole run. RECOVERIES_MOST times; then it stays in reset.
+ */
+static bool
+recover(void)
+{
+	if (!broken || leaving || recoveries >= RECOVERIES_MOST) {
+		return !broken;
+	}
+	recoveries++;
+	say("speaker: the amplifier is reset and set up again (%u of %u)\n", recoveries, RECOVERIES_MOST);
+	broken = found = started = false;
+	bus = NULL;
+	volume_now = VOLUME_FLOOR;
+	page_now = 0;
+	wait_ms(20);
+	if (!miatoll_speaker_prepare(NULL, 0)) {
+		broken = true;
+		reset_pin(false);
+		return false;
+	}
+	return true;
+}
+
+static bool
+power_up(void)
 {
 	if (broken || !found) {
 		return false;
@@ -514,9 +591,23 @@ miatoll_speaker_start(void)
 	return true;
 }
 
-/* `below' eighths of a dB under 0 dB, at most 6 dB a step, `step_ms' between steps. */
+/* Powered up, unmuted, at the lowest volume: only while the DSP's bit clock runs. */
 bool
-miatoll_speaker_volume(uint32_t below, uint32_t step_ms)
+miatoll_speaker_start(void)
+{
+	for (unsigned tries = 0; tries < 3; tries++) {
+		if (power_up()) {
+			return true;
+		}
+		if (!recover()) {
+			break;
+		}
+	}
+	return false;
+}
+
+static bool
+volume_go(uint32_t below, uint32_t step_ms)
 {
 	if (broken || !found) {
 		return false;
@@ -544,6 +635,23 @@ miatoll_speaker_healthy(void)
 	return !broken;
 }
 
+/* `below' eighths of a dB under 0 dB, at most 6 dB a step, `step_ms' between steps. */
+bool
+miatoll_speaker_volume(uint32_t below, uint32_t step_ms)
+{
+	bool was_started = started;
+
+	for (unsigned tries = 0; tries < 3; tries++) {
+		if (volume_go(below, step_ms)) {
+			return true;
+		}
+		if (!recover() || (was_started && !power_up())) {
+			break;
+		}
+	}
+	return false;
+}
+
 /* Faded out, muted, shut down. */
 void
 miatoll_speaker_stop(void)
@@ -552,11 +660,12 @@ miatoll_speaker_stop(void)
 		return;
 	}
 	if (started) {
-		(void)miatoll_speaker_volume(VOLUME_FLOOR, 5);
+		(void)volume_go(VOLUME_FLOOR, 5);
 		(void)put(TAS_PWR_CTRL, PWR_SENSE_OFF | PWR_MUTE);
 	}
 	(void)put(TAS_PWR_CTRL, PWR_SENSE_OFF | PWR_SHUTDOWN);
 	started = false;
+	(void)recover();                /* (it stopped answering on the way: ready again for the next sound) */
 }
 
 /* At once and without sleeping: on a panic's way out, and at the run's end. */
