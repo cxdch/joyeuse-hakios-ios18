@@ -248,6 +248,7 @@ static void clean_dcache(uint64_t start, uint64_t end);
 static void flush_dcache(uint64_t start, uint64_t end);
 
 /* What the kernel shows a watching loader (struct loader_live in XNU's loader_return.c). */
+#define KERNEL_LIVE_LINE        480
 struct kernel_live {
 	uint64_t magic;                 /* "XNULIVE!" */
 	uint64_t heartbeat;             /* goes up every 10 seconds while the kernel is alive */
@@ -263,9 +264,14 @@ struct kernel_live {
 	uint64_t magic4;                /* "XNULIVE4": the kernel is new enough to have what follows */
 	uint64_t screen_seq;            /* odd while the kernel changes SCREEN and SCREEN_GEOMETRY */
 	uint64_t screen_geometry;       /* width | height << 16 | bytes per row << 32 of the frame at SCREEN; 0: SCREEN's own */
+	uint64_t magic5;                /* "XNULIVE5": the kernel is new enough to have what follows, and listens (say=1) */
+	uint64_t said;                  /* ours to write: how many lines the host has sent ("oem say") */
+	uint64_t said_taken;            /* how many of them a program there has taken */
+	char line[KERNEL_LIVE_LINE];    /* the last one */
 };
 #define KERNEL_LIVE_MAGIC3      0x334556494c554e58ULL
 #define KERNEL_LIVE_MAGIC4      0x344556494c554e58ULL
+#define KERNEL_LIVE_MAGIC5      0x354556494c554e58ULL
 
 /* the geometry of the frame "oem screenshot" staged last, which "getvar screen" gives from then on (0: none staged) */
 static uint64_t shot_width, shot_height, shot_stride;

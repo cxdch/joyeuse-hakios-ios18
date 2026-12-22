@@ -1,6 +1,7 @@
 /*
  * Measurements, for any board: how fast the cores get at memory and how busy each core is. Each has
- * its boot argument, described where it is read. Nothing here touches a device.
+ * its boot argument, described where it is read. Nothing here touches a device. And the lines the host
+ * sends to a running system (sysctl kern.darwin.said).
  */
 #include <kern/clock.h>
 #include <kern/thread.h>
@@ -10,6 +11,8 @@
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
 #include <sys/board/input.h>
+#include <sys/proc.h>
+#include <sys/sysctl.h>
 #include <sys/systm.h>
 #include <vm/vm_kern.h>
 #include <vm/vm_kern_xnu.h>  /* xnu-12377: the KMA flags and kmem_alloc moved to the internal header */
@@ -236,3 +239,30 @@ darwin_membench(void)
 		}
 	}
 }
+
+/*
+ * The line the host has sent since this was last read (./bench say LINE, boot-arg say=1; arm64/loader_return.c), "" when
+ * there is none; a read takes it, so root's alone. For rwtouch remote (userland/src/rwtouch.c).
+ */
+extern void loader_line(char *out, size_t size, bool take);
+
+static int
+sysctl_said SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	char line[480];
+	int error = proc_suser(req->p);
+
+	if (error != 0) {
+		return error;
+	}
+	loader_line(line, sizeof(line), false);
+	error = SYSCTL_OUT(req, line, strlen(line) + 1);
+	if (error == 0 && line[0] != 0 && req->oldptr != USER_ADDR_NULL) {
+		loader_line(line, sizeof(line), true);
+	}
+	return error;
+}
+SYSCTL_DECL(_kern_darwin);
+SYSCTL_PROC(_kern_darwin, OID_AUTO, said, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, NULL, 0, sysctl_said, "A",
+    "the line the host has sent since the last read (say=1)");

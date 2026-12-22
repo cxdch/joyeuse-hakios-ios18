@@ -17,6 +17,30 @@ fb_command(char *cmd)
 				((struct kernel_live *)(uintptr_t)running_live)->stop = 1;
 			}
 			fb_reply("OKAY", "");
+		} else if (starts_with(cmd, "oem say ")) {
+			/*
+			 * "oem say LINE", during a run with boot-arg say=1: a line for the running system. A program there takes it
+			 * (userland/src/rwtouch.c, "rwtouch remote"): touches, buttons, a program to run, so that a phone nobody is
+			 * near can be worked from the host. One at a time: the next is refused until this one was taken.
+			 */
+			struct kernel_live *live = (struct kernel_live *)(uintptr_t)running_live;
+			const char *line = cmd + 8;
+			unsigned n = 0;
+
+			if (!busy || live->magic4 != KERNEL_LIVE_MAGIC4 || live->magic5 != KERNEL_LIVE_MAGIC5) {
+				fb_reply("FAIL", busy ? "the kernel does not listen (say=1)" : "no kernel is running");
+			} else if (*(volatile uint64_t *)&live->said_taken != live->said) {
+				fb_reply("FAIL", "the line before is not taken yet");
+			} else {
+				while (line[n] != 0 && n + 1 < sizeof(live->line)) {
+					live->line[n] = line[n];
+					n++;
+				}
+				live->line[n] = 0;
+				__asm__ volatile ("dmb ish");
+				*(volatile uint64_t *)&live->said = live->said + 1;
+				fb_reply("OKAY", "");
+			}
 		} else if (starts_with(cmd, "getvar:")) {
 			const char *var = cmd + 7;
 			if (str_eq(var, "product")) {
@@ -414,7 +438,7 @@ usb_poll_command(void)
 	uint32_t msg = UsbDeviceEventNoEvent;
 	uint64_t size = 0, n;
 	usb_device_event_data data;
-	char cmd[128];
+	char cmd[KERNEL_LIVE_LINE + 16];
 
 	if (USB == NULL) {
 		return;         /* this run was not started over USB */

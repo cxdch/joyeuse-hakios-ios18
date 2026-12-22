@@ -27,6 +27,9 @@
  *   type TEXT                    letters and digits, on iOS's English keyboard as it stands there (see type_text())
  *   typeline FILE N              the same with line N of FILE (a passphrase: neither it nor the places touched are said)
  *   clock                        how long short sleeps really take (a check of the kernel's timers)
+ *   run PROGRAM ARGUMENT...      start that program, not waited for; the rest of the line is its arguments
+ *   remote                       take steps from the host, a line at a time, for as long as the system runs
+ *                                (./bench say "tap 0.5 0.5", boot-arg say=1; as root)
  * Positions are fractions of the screen: 0 0 is the top left corner, 1 1 the bottom right.
  * Example, "swipe up from the bottom edge two minutes after boot":
  *   rwtouch wait 120 swipe 0.5 0.99 0.5 0.4 250
@@ -36,9 +39,12 @@
 #include <mach/mach_time.h>
 #include <notify.h>
 #include <pthread.h>
+#include <spawn.h>
 #include <stdbool.h>
 #include <sys/qos.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <sys/wait.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -282,18 +288,49 @@ type_line(const char *path, int n)
 	memset_s(line, sizeof(line), 0, sizeof(line));
 }
 
-int
-main(int argc, char **argv)
+static int steps(int argc, char **argv);
+
+/* the lines of ./bench say, each done as one given to rwtouch itself; one that is wrong is said and passed over */
+static int
+remote(void)
 {
-	/* a gesture is a matter of timing: do not let the rest of a busy system stretch it */
-	pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-	mach_timebase_info(&timebase);
-	device = open(DARWIN_TOUCH_DEVICE, O_RDWR);
-	if (device < 0) {
-		perror("rwtouch: " DARWIN_TOUCH_DEVICE);
-		return 1;
+	static char line[512];
+	char *words[128];
+
+	printf("rwtouch: the host's lines are listened for\n");
+	for (;;) {
+		size_t size = sizeof(line) - 1;
+		int n = 0;
+
+		if (sysctlbyname("kern.darwin.said", line, &size, NULL, 0) != 0) {
+			perror("rwtouch: kern.darwin.said");
+			return 1;
+		}
+		while (waitpid(-1, NULL, WNOHANG) > 0) {        /* (programs that "run" has started) */
+		}
+		if (line[0] == 0) {
+			usleep(30000);
+			continue;
+		}
+		line[size < sizeof(line) ? size : sizeof(line) - 1] = 0;
+		printf("rwtouch: told: %s\n", line);
+		fflush(stdout);
+		for (char *rest = line, *word; n < (int)(sizeof(words) / sizeof(words[0])) - 1 && (word = strsep(&rest, " ")) != NULL;) {
+			if (word[0] != 0) {
+				words[n++] = word;
+			}
+		}
+		words[n] = NULL;
+		(void)steps(n, words);
+		fflush(stdout);
 	}
-	for (int i = 1; i < argc; i++) {
+}
+
+/* what is asked for one after the other; 0, or 2 for a step that is none */
+static int
+steps(int argc, char **argv)
+{
+	for (int i = 0; i < argc; i++) {
 		const char *step = argv[i];
 		int left = argc - i - 1;
 
@@ -395,6 +432,15 @@ main(int argc, char **argv)
 				    t.type == DARWIN_TOUCH_MOVE ? "move" : "up  ", t.finger, t.x / 65535.0, t.y / 65535.0);
 			}
 			return 0;
+		} else if (strcmp(step, "run") == 0 && left >= 1) {
+			extern char **environ;
+			pid_t pid = 0;
+			int error = posix_spawn(&pid, argv[i + 1], NULL, NULL, argv + i + 1, environ);
+
+			printf("rwtouch: run %s: %s (pid %d)\n", argv[i + 1], error == 0 ? "started" : strerror(error), (int)pid);
+			return 0;
+		} else if (strcmp(step, "remote") == 0) {
+			return remote();
 		} else {
 			fprintf(stderr, "rwtouch: bad step \"%s\"\n", step);
 			return 2;
@@ -402,4 +448,18 @@ main(int argc, char **argv)
 		usleep(50000);
 	}
 	return 0;
+}
+
+int
+main(int argc, char **argv)
+{
+	/* a gesture is a matter of timing: do not let the rest of a busy system stretch it */
+	pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+	mach_timebase_info(&timebase);
+	device = open(DARWIN_TOUCH_DEVICE, O_RDWR);
+	if (device < 0) {
+		perror("rwtouch: " DARWIN_TOUCH_DEVICE);
+		return 1;
+	}
+	return steps(argc - 1, argv + 1);
 }

@@ -11,6 +11,7 @@
  *
  * Only valid while the kernel does not drive hardware that UEFI also uses.
  */
+#include <string.h>
 #include <mach/mach_types.h>
 #include <machine/atomic.h>
 #include <kern/cpu_number.h>
@@ -410,6 +411,12 @@ struct loader_live {
 	 * two change, so that the loader never takes one frame's address with another's geometry */
 	volatile uint64_t screen_seq;
 	volatile uint64_t screen_geometry;
+	uint64_t magic5;                /* "XNULIVE5": what follows is there, and somebody may take it (boot-arg say=1) */
+	/* a line the host has sent to the running system ("oem say", ./bench say): the loader writes LINE and then counts SAID
+	 * up, and sends no other before SAID_TAKEN says that one was taken (loader_line_taken()) */
+	volatile uint64_t said;
+	volatile uint64_t said_taken;
+	char line[480];
 };
 
 /*
@@ -428,6 +435,41 @@ struct loader_live loader_live = {
 	.magic3 = 0x334556494c554e58ULL,
 	.magic4 = 0x344556494c554e58ULL,
 };
+
+/*
+ * The line the host has sent since the last one, copied to OUT, "" when there is none. TAKE: it was seen, and the host may
+ * send the next. For kern.darwin.said (board/bench.c), which is root's.
+ */
+void loader_line(char *out, size_t size, bool take);
+void
+loader_line(char *out, size_t size, bool take)
+{
+	const uint64_t said = loader_live.said;
+
+	out[0] = 0;
+	if (said == loader_live.said_taken) {
+		return;
+	}
+	__builtin_arm_dmb(0x9);         /* (ishld: the line was written before it was counted) */
+	strlcpy(out, loader_live.line, size < sizeof(loader_live.line) ? size : sizeof(loader_live.line));
+	if (take) {
+		__builtin_arm_dmb(0xb);
+		loader_live.said_taken = said;
+	}
+}
+
+__startup_func
+static void
+loader_line_init(void)
+{
+	uint32_t say = 0;
+
+	/* (off unless asked for: whoever holds the cable of a phone that runs so may start programs on it as root) */
+	if (PE_parse_boot_argn("say", &say, sizeof(say)) && say == 1) {
+		loader_live.magic5 = 0x354556494c554e58ULL;
+	}
+}
+STARTUP(EARLY_BOOT, STARTUP_RANK_LAST, loader_line_init);
 
 void loader_screen_shown(uint64_t phys);
 void loader_screen_shown_frame(uint64_t phys, uint32_t width, uint32_t height, uint32_t stride);

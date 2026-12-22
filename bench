@@ -15,6 +15,8 @@
 #   bench out [F]          what the last run wrote into /dev/darwin-out (out_mb=N, init/to_bench.c), raw
 #                       (default logs/out.raw; darwin/tools/bench-out.py makes files of it)
 #   bench stop             end the run in progress (the kernel returns as when its time is up)
+#   bench say STEP...      steps for the running system, with boot-arg say=1 and "rwtouch remote" running there (rc.jobs):
+#                       bench say tap 0.5 0.3; bench say open com.apple.Preferences; bench say run PROGRAM ARGUMENT...
 #   bench selftest         only the kernel-to-loader return path
 #   bench hang             make the loader hang on purpose: tests the watchdog
 #   bench memmap           the phone's memory map as its firmware reports it
@@ -48,7 +50,7 @@
 #                starts at once. BENCH_REBOOT_AFTER=1: back to Android when a run is over (it charges there)
 #
 # One phone, several working copies: a run holds a lock outside all of them; while it lasts only state,
-# screenshot, log, stop and reboot are taken. stop and reboot of another copy's run need BENCH_FORCE=1.
+# screenshot, log, say, stop and reboot are taken. say, stop and reboot of another copy's run need BENCH_FORCE=1.
 # The resident system image outlives runs and copies: `ramdisk` notes who sent what, `run` says so.
 cd "$(dirname "$(readlink -f "$0")")" || exit 1
 # (this was ./xl: what was set for it under its former names still counts, unless the new name is set)
@@ -496,9 +498,9 @@ not_anothers_run() {
 }
 
 case "$1" in
-"" | run | selftest | state | screenshot | log | stop | reboot) ;;
+"" | run | selftest | state | screenshot | log | say | stop | reboot) ;;
 *)	if ! flock -n "$PHONE.run" true 2> /dev/null; then
-		echo "bench: a run is in progress: only state, screenshot, log, stop and reboot now" >&2; exit 1
+		echo "bench: a run is in progress: only state, screenshot, log, say, stop and reboot now" >&2; exit 1
 	fi ;;
 esac
 
@@ -516,6 +518,7 @@ sound) fetch_staged "oem sound" logs/sound.raw "sound recording (rec_sound=N)" &
 	"arch/arm64/boot/dts/$BOARD/legacy/tools/sound.py" logs/sound.raw "${2:-logs/sound.wav}" && rm -f logs/sound.raw ;;
 out) fetch_staged "oem sound" "${2:-logs/out.raw}" "files (out_mb=N and to_bench)" &&
 	say "$(wc -c < "${2:-logs/out.raw}") bytes in ${2:-logs/out.raw}" ;;
+say) shift; not_anothers_run say && { said=$(fb oem say "$*"); grep -q OKAY <<< "$said" || die "not said: $(grep -o "remote: .*" <<< "$said" || echo "$said")"; } ;;
 stop) not_anothers_run stop && fb oem stop | grep -q OKAY && say "asked the kernel to come back" ;;
 memmap) enter && fb oem memmap > /dev/null && fetch_log logs/loader.log && sed -n '/^memory map/,$p' logs/loader.log ;;
 hang) enter && fb oem hang; say "waiting for the watchdog..."; t0=$(date +%s)
