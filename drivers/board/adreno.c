@@ -109,6 +109,7 @@
 #include "scm.h"
 #include "smmu.h"
 #include "cache.h"
+#include "adreno618.h"
 #include "adreno_profile.h"
 
 #include "board.h"
@@ -3269,6 +3270,7 @@ gpu_block_stop(void)
 void
 darwin_adreno_quiesce(void)
 {
+	a618_gpu_quiesce();
 	if (cx_off) {
 		return;
 	}
@@ -3458,6 +3460,7 @@ static void gpu_block_stop(void);
 void
 darwin_gpu_stop(void)
 {
+	a618_gpu_stop();
 	if (gpu_kept) {
 		uint32_t waited = 0;
 
@@ -3484,7 +3487,7 @@ darwin_adreno_stop(void)
 {
 	uint32_t dirty = 0;
 
-	if (gpu_kept && !(PE_parse_boot_argn("adreno_dirty", &dirty, sizeof(dirty)) && dirty)) {
+	if ((gpu_kept || a618_kept) && !(PE_parse_boot_argn("adreno_dirty", &dirty, sizeof(dirty)) && dirty)) {
 		DarwinGPUStop();
 	}
 }
@@ -3492,7 +3495,7 @@ darwin_adreno_stop(void)
 bool
 darwin_gpu_ready(void)
 {
-	return gpu_kept;
+	return gpu_kept || a618_kept;
 }
 
 /*
@@ -3503,6 +3506,9 @@ darwin_gpu_ready(void)
 uint32_t
 darwin_adreno_core_mhz(void)
 {
+	if (a618_ours) {
+		return a618_gpu_mhz();
+	}
 	uint32_t hz;
 
 	if (!gpu_kept || !core_is_on) {
@@ -3516,6 +3522,9 @@ darwin_adreno_core_mhz(void)
 bool
 darwin_gpu_parameter(uint32_t which, uint64_t *value)
 {
+	if (a618_ours) {
+		return a618_gpu_parameter(which, value);
+	}
 	if (gpu_profile == NULL) { return false; }
 	switch (which) {
 	case 0x01:                              /* GPU_ID: none, the chip ID says it */
@@ -3565,6 +3574,16 @@ darwin_gpu_parameter(uint32_t which, uint64_t *value)
 	default:
 		return false;
 	}
+}
+
+/* What darwin_gpu_address() gives from, before there is any client: adreno618.c's, whose own blocks are elsewhere. */
+void darwin_gpu_addresses(uint64_t start, uint64_t size);
+void
+darwin_gpu_addresses(uint64_t start, uint64_t size)
+{
+	gpu_free[0].start = start;
+	gpu_free[0].size = size;
+	gpu_free_count = 1;
 }
 
 /*
@@ -3681,6 +3700,9 @@ static unsigned gpu_unmanaged_said;
 bool
 darwin_gpu_map(uint64_t address, uint64_t phys, bool read_only)
 {
+	if (a618_ours) {
+		return a618_gpu_map(address, phys, read_only);
+	}
 	if (gpu_unmanaged_said < 8 && !pmap_valid_page((ppnum_t)(phys >> PAGE_SHIFT))) {
 		gpu_unmanaged_said++;
 		printf("adreno: gpu: %#llx mapped to %#llx%s, a page the kernel does not manage\n", address, phys,
@@ -3692,12 +3714,19 @@ darwin_gpu_map(uint64_t address, uint64_t phys, bool read_only)
 void
 darwin_gpu_mapped(void)
 {
+	if (a618_ours) {
+		a618_gpu_mapped();
+		return;
+	}
 	space_commit(&core_space);
 }
 
 bool
 darwin_gpu_unmap(uint64_t address, uint64_t size)
 {
+	if (a618_ours) {
+		return a618_gpu_unmap(address, size);
+	}
 	uint32_t context = smmu_context(&core_space);
 
 	for (uint64_t offset = 0; offset < size; offset += 4096) {
@@ -3774,6 +3803,9 @@ SYSCTL_PROC(_kern_darwin, OID_AUTO, gpu_memory, CTLTYPE_STRING | CTLFLAG_RD | CT
 bool
 darwin_gpu_done(uint32_t fence)
 {
+	if (a618_ours) {
+		return a618_gpu_done(fence);
+	}
 	volatile uint32_t *word = (volatile uint32_t *)(core_scratch.memory + GPU_FENCE_AT);
 
 	to_memory((vm_offset_t)word, 4);
@@ -3783,6 +3815,9 @@ darwin_gpu_done(uint32_t fence)
 uint32_t
 darwin_gpu_last(void)
 {
+	if (a618_ours) {
+		return a618_gpu_last();
+	}
 	return gpu_fence;
 }
 
@@ -3841,6 +3876,12 @@ gpu_times(void)
 void
 darwin_gpu_worked(uint64_t *microseconds, uint32_t *submissions, uint32_t by[7])
 {
+	if (a618_ours) {
+		*microseconds = 0;            /* (the 618 is not timed yet) */
+		*submissions = 0;
+		bzero(by, 7 * sizeof(by[0]));
+		return;
+	}
 	gpu_times();
 	*microseconds = gpu_ticks * 10 / 192;
 	*submissions = gpu_timed_count;
@@ -3903,6 +3944,9 @@ gx_on(const char *when)
 uint32_t
 darwin_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t count)
 {
+	if (a618_ours) {
+		return a618_gpu_submit(addresses, words, count);
+	}
 	uint32_t wanted, room = 0;
 
 	if (count > RING_WORDS / 4) {
@@ -3962,6 +4006,10 @@ darwin_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t cou
 void
 darwin_gpu_ib(uint64_t ib[2])
 {
+	if (a618_ours) {
+		a618_gpu_ib(ib);
+		return;
+	}
 	if (!gpu_kept || !gx_on("where the command processor is")) {
 		ib[0] = ib[1] = 0;
 		return;
@@ -3974,6 +4022,10 @@ darwin_gpu_ib(uint64_t ib[2])
 void
 darwin_gpu_report(const char *why)
 {
+	if (a618_ours) {
+		a618_gpu_report(why);
+		return;
+	}
 	uint32_t context = smmu_context(&core_space);
 
 	if (!gpu_kept) {
@@ -4054,6 +4106,9 @@ darwin_gpu_report(const char *why)
 bool
 darwin_gpu_recover(void)
 {
+	if (a618_ours) {
+		return false;
+	}
 	uint32_t fence_status;
 
 	if (!gpu_kept || !gpu_recover || gpu_gx_lost) {

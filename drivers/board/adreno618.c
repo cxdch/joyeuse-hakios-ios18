@@ -10,6 +10,8 @@
  *   a618=6  ... the signed zap shader (fw/a615_zap.*) through TrustZone
  *   a618=7  ... the command processor (fw/a630_sqe.fw): a ring, out of secure mode, a word and a fence written to memory
  *
+ *   a618=8  ... and the GPU stays on for the system to draw with: the service DarwinGPU (iokit/Kernel/BoardGPU.cpp), whose
+ *           darwin_gpu_*() board/adreno.c hands to a618_gpu_*() below. a618_level=N is its speed (1 the lowest)
  *   a618=100      nothing but the notes of a run before that hung the phone (NOTES_PA below)
  *   a618_slow=MS  waits before each step the bus could hang on (less than WDT_SECONDS)
  *
@@ -45,6 +47,7 @@
 #include <vm/pmap.h>
 #include <vm/vm_kern_xnu.h>
 
+#include "adreno618.h"
 #include "cache.h"
 #include "kernel.h"
 #include "log.h"
@@ -265,6 +268,11 @@ enum { CC_AHB, CC_CX_GMU, CC_CXO, CC_CX_SNOC_DVM, CC_CX_APB, CC_CXO_AON, CC_GX_G
 #define GMU_PWR_COL_INTER_FRAME_CTRL R(0x50c0)
 #define GMU_SPTPRAC_PWR_CLK_STATUS R(0x50d0)
 #define GMU_RPMH_CTRL           R(0x50e8)
+#define GMU_PWR_COL_KEEPALIVE   R(0x50c3)       /* 1: the GMU does not take GX's power away */
+#define GMU_DCVS_ACK_OPTION     R(0x23fc)       /* in the GMU's memory, as the three before them */
+#define GMU_DCVS_PERF_SETTING   R(0x23fd)
+#define GMU_DCVS_BW_SETTING     R(0x23fe)
+#define GMU_DCVS_RETURN         R(0x23ff)
 #define GMU_RPMH_POWER_STATE    R(0x50ec)
 #define GMU_PWR_COL_CP_MSG      R(0x5100)
 #define GMU_PWR_COL_CP_RESP     R(0x5101)
@@ -1868,6 +1876,7 @@ gpu_gx_slumber(void)
 #define SCRATCH_RPTR            0x000u          /* RPTR shadow (disabled by NO_UPDATE) */
 #define SCRATCH_MEMWR           0x100u
 #define SCRATCH_TS              0x110u
+#define SCRATCH_FENCE           0x200u          /* the last submission done */
 #define CP_RB_CNTL_VALUE        ((1u << 27) | (2u << 8) | 12u)  /* NO_UPDATE, 32 byte blocks, 32 KiB ring */
 
 #define CP_NOP                  16
@@ -1875,6 +1884,9 @@ gpu_gx_slumber(void)
 #define CP_MEM_WRITE            61
 #define CP_EVENT_WRITE          70
 #define CP_SET_SECURE_MODE      102
+#define CP_INDIRECT_BUFFER      63
+#define PC_CCU_INVALIDATE_DEPTH 24
+#define PC_CCU_INVALIDATE_COLOR 25
 #define CACHE_FLUSH_TS          4
 #define CP_EVENT_WRITE_IRQ      0x80000000u
 
@@ -2075,6 +2087,36 @@ gpu_cp_memory(void)
 	return true;
 }
 
+/*
+ * The registers a program's command buffer may not write (or read): Linux's a630_protect, which the 618 has too. Without
+ * them a program could reach a secure register, and TrustZone restarts the phone for that.
+ */
+#define CP_PROTECT_CNTL         0x084f
+#define CP_PROTECT(n)           (0x0850 + (n))
+#define RDONLY(reg, len)        ((((uint32_t)(len) & 0x3fff) << 18) | ((reg) & 0x3ffff))
+#define NORDWR(reg, len)        (1u << 31 | RDONLY(reg, len))
+
+static void
+gpu_cp_protect(void)
+{
+	static const uint32_t protect[32] = {
+		RDONLY(0x00000, 0x04ff), RDONLY(0x00501, 0x0005), RDONLY(0x0050b, 0x02f4), NORDWR(0x0050e, 0x0000),
+		NORDWR(0x00510, 0x0000), NORDWR(0x00534, 0x0000), NORDWR(0x00800, 0x0082), NORDWR(0x008a0, 0x0008),
+		NORDWR(0x008ab, 0x0024), RDONLY(0x008de, 0x00ae), NORDWR(0x00900, 0x004d), NORDWR(0x0098d, 0x0272),
+		NORDWR(0x00e00, 0x0001), NORDWR(0x00e03, 0x000c), NORDWR(0x03c00, 0x00c3), RDONLY(0x03cc4, 0x1fff),
+		NORDWR(0x08630, 0x01cf), NORDWR(0x08e00, 0x0000), NORDWR(0x08e08, 0x0000), NORDWR(0x08e50, 0x001f),
+		NORDWR(0x09624, 0x01db), NORDWR(0x09e70, 0x0001), NORDWR(0x09e78, 0x0187), NORDWR(0x0a630, 0x01cf),
+		NORDWR(0x0ae02, 0x0000), NORDWR(0x0ae50, 0x032f), NORDWR(0x0b604, 0x0000), NORDWR(0x0be02, 0x0001),
+		NORDWR(0x0be20, 0x17df), NORDWR(0x0f000, 0x0bff), RDONLY(0x0fc00, 0x1fff),
+		NORDWR(0x11c00, 0x0000),        /* (the last: to the end) */
+	};
+
+	gpu_w(CP_PROTECT_CNTL, 1u << 3 | 1u << 1 | 1u << 0);
+	for (unsigned i = 0; i < 32; i++) {
+		gpu_w(CP_PROTECT(i), protect[i]);
+	}
+}
+
 /* AHB fence into allow mode (a6xx_gmu_notify_slumber and the OOB do the same). */
 static bool
 gpu_ahb_allow(void)
@@ -2152,6 +2194,12 @@ gpu_cp_hw_init(void)
 	gpu_w(A6XX_CP_AHB_CNTL, 1);
 	gpu_w(A6XX_RBBM_INTERFACE_HANG_INT_CNTL, (1u << 30) | 0x1fffff);
 	gpu_w(A6XX_UCHE_CLIENT_PF, (1u << 7) | 1);
+	/* dt: qcom,highest-bank-bit 14 (the field counts from 13), qcom,ubwc-mode 2, 32-byte accesses */
+	gpu_w(0x8e08, 1u << 1);         /* RB_NC_MODE_CNTL */
+	gpu_w(0xb604, 1u << 1);         /* TPL1_NC_MODE_CNTL */
+	gpu_w(0xae02, 1u << 1);         /* SP_NC_MODE_CNTL */
+	gpu_w(0x0e01, 1u << 21);        /* UCHE_MODE_CNTL */
+	gpu_cp_protect();
 	/* Ring and SQE; RBBM_INT_0_MASK stays 0: completion is polled. */
 	gpu_w64(A6XX_CP_SQE_INSTR_BASE, SQE_VA);
 	gpu_w64(A6XX_CP_RB_BASE, RING_VA);
@@ -2235,6 +2283,8 @@ gpu_cp_nop_test(void)
 /* The window with GX on: report, zap, CP                              */
 /* ------------------------------------------------------------------ */
 
+static bool gpu_keep_up(void);
+
 /*
  * _adreno_start's OOB around the first GPU register access: oob_gpu turns GX
  * on; read the GX domain and the GPU core, optionally run the zap and CP
@@ -2266,8 +2316,8 @@ gpu_gx_test(int mode)
 				ring_emit(pkt7(CP_SET_SECURE_MODE, 1));
 				ring_emit(0);
 				ring_flush();
-				if (ring_wait_idle("CP_SET_SECURE_MODE 0")) {
-					(void)gpu_cp_nop_test();
+				if (ring_wait_idle("CP_SET_SECURE_MODE 0") && gpu_cp_nop_test() && mode >= 8 && gpu_keep_up()) {
+					return true;
 				}
 			}
 			if (!zap_shutdown() && zap_running()) {
@@ -2281,6 +2331,18 @@ gpu_gx_test(int mode)
 	gpu_gx_slumber();
 	(void)gpu_report(&gx_gdscr);
 	return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* Driver                                                              */
+/* ------------------------------------------------------------------ */
+
+static void
+gpu_gmu_reset(void)
+{
+	gpu_wr(gmu, GMU_CM3_SYSRESET, 1);
+	delay(10);
+	gpu_gmu_state("reset again");
 }
 
 /* The contexts and the streams given back: the tables are this kernel's memory, and the next one finds none of ours. */
@@ -2302,15 +2364,347 @@ smmu_release(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* Driver                                                              */
+/* Stage 8: the GPU kept on, for BoardGPU.cpp                           */
 /* ------------------------------------------------------------------ */
 
-static void
-gpu_gmu_reset(void)
+/*
+ * The buffers of programs are in the command processor's own context (1), from 2 GB to 4 GB; its ring, microcode and
+ * scratch memory are below. Pages of 4 KB, the tables taken as they are needed from one block (512: 1 GB of addresses in
+ * use, however scattered). Whoever calls holds BoardGPU.cpp's lock. After Bergamota's stage 8 (patches 0181 and 0185).
+ */
+#define CLIENT_START            0x80000000ull
+#define CLIENT_SIZE             0x80000000ull
+#define TABLES                  512u
+
+bool a618_kept, a618_ours;
+static bool a618_lost;
+static uint32_t a618_fence, a618_level = 3;
+static vm_offset_t tables;
+static uint64_t tables_pa;
+static uint32_t tables_used;
+extern void darwin_gpu_addresses(uint64_t start, uint64_t size);        /* adreno.c: what darwin_gpu_address() gives from */
+extern void DarwinGPUStart(void);                                       /* iokit/Kernel/BoardGPU.cpp */
+
+/* The table an entry points to; made if there is none and it is asked for. */
+static vm_offset_t
+table_of(vm_offset_t entry, bool make)
 {
+	uint64_t e = *(volatile uint64_t *)entry;
+
+	if ((e & 3) != PTE_TABLE) {
+		if (!make || tables_used == TABLES) {
+			return 0;
+		}
+		e = (tables_pa + 0x1000ull * tables_used++) | PTE_TABLE;
+		pte_wr(entry, 0, e);
+	}
+	return tables + (vm_offset_t)((e & PA_MASK) - tables_pa);
+}
+
+static vm_offset_t
+client_entry(uint64_t address, bool make)
+{
+	vm_offset_t table;
+
+	if (address < CLIENT_START || address >= CLIENT_START + CLIENT_SIZE ||
+	    (table = table_of(cp_memory + CP_L1 + 8 * (address >> 30 & 3), make)) == 0 ||
+	    (table = table_of(table + 8 * (address >> 21 & 0x1ff), make)) == 0) {
+		return 0;
+	}
+	return table + 8 * (address >> 12 & 0x1ff);
+}
+
+bool
+a618_gpu_map(uint64_t address, uint64_t phys, bool read_only)
+{
+	vm_offset_t entry = (address & 0xfff) || (phys & ~PA_MASK) ? 0 : client_entry(address, true);
+
+	if (entry == 0) {
+		printf("a618: %#llx is not mapped to %#llx (%u of %u tables used)\n", address, phys, tables_used, TABLES);
+		return false;
+	}
+	*(volatile uint64_t *)entry = phys | PTE_PAGE_NC | (read_only ? PTE_RDONLY : 0);
+	return true;
+}
+
+static bool
+client_forget(void)
+{
+	vm_offset_t b = smmu_base + SMMU_CB(CP_CB);
+
+	darwin_barrier();
+	gpu_wr(b, SMMU_CB_TLBIALL, 0);
+	return smmu_sync(b, SMMU_CB_TLBSYNC, SMMU_CB_TLBSTATUS);
+}
+
+void
+a618_gpu_mapped(void)
+{
+	if (a618_kept) {
+		(void)client_forget();
+	}
+}
+
+bool
+a618_gpu_unmap(uint64_t address, uint64_t size)
+{
+	for (uint64_t offset = 0; offset < size; offset += 0x1000) {
+		vm_offset_t entry = client_entry(address + offset, false);
+
+		if (entry != 0) {
+			*(volatile uint64_t *)entry = 0;
+		}
+	}
+	return !a618_kept || client_forget();
+}
+
+bool
+a618_gpu_done(uint32_t fence)
+{
+	uint32_t done = *(volatile uint32_t *)(cp_memory + SCRATCH_OFF + SCRATCH_FENCE);
+
+	__asm__ volatile ("dmb oshld" ::: "memory");
+	return (int32_t)(done - fence) >= 0;
+}
+
+uint32_t
+a618_gpu_last(void)
+{
+	return a618_fence;
+}
+
+void
+a618_gpu_report(const char *why)
+{
+	if (!a618_kept) {
+		return;
+	}
+	printf("a618: %s: submission %u is the last, the core has done %u; ring read %u written %u; status %#x, command processor "
+	    "%#x, fault %#x, interrupts %#x, protection %#x, core interrupts %#x\n", why, a618_fence,
+	    *(volatile uint32_t *)(cp_memory + SCRATCH_OFF + SCRATCH_FENCE), gpu_r(A6XX_CP_RB_RPTR), ring_wptr,
+	    gpu_r(A6XX_RBBM_STATUS), gpu_r(A6XX_CP_STATUS_1), gpu_r(A6XX_CP_HW_FAULT), gpu_r(A6XX_CP_INTERRUPT_STATUS),
+	    gpu_r(A6XX_CP_PROTECT_STATUS), gpu_r(A6XX_RBBM_INT_0_STATUS));
+	printf("a618:   first command buffer at %#x%08x, %u words to go; second at %#x%08x, %u to go\n", gpu_r(0x0929), gpu_r(0x0928),
+	    gpu_r(0x092a), gpu_r(0x092c), gpu_r(0x092b), gpu_r(0x092d));
+	gpu_smmu_cb_faults(CP_CB);
+}
+
+/* The core was given an address nothing is mapped at: it does not go on from that. */
+static bool
+client_faulted(void)
+{
+	vm_offset_t b = smmu_base + SMMU_CB(CP_CB);
+	uint32_t status = gpu_rd(b, SMMU_CB_FSR);
+
+	if (status == 0) {
+		return false;
+	}
+	if ((status & 0xc00001feu) != 0) {
+		a618_gpu_report("THE SMMU REFUSED THE CORE AN ADDRESS");
+		a618_lost = true;
+	}
+	gpu_wr(b, SMMU_CB_FSR, status);         /* (bit 10 alone only tells the format of the syndrome) */
+	return a618_lost;
+}
+
+uint32_t
+a618_gpu_submit(const uint64_t *addresses, const uint32_t *words, uint32_t count)
+{
+	uint32_t wanted, room = 0;
+
+	if (!a618_kept || a618_lost || count > RING_SIZE / 4 / 8 || client_faulted()) {
+		return 0;
+	}
+	wanted = 16 + 4 * count;
+	for (unsigned i = 0; i < 20000; i++) {
+		room = (gpu_r(A6XX_CP_RB_RPTR) + RING_SIZE / 4 - ring_wptr - 1) % (RING_SIZE / 4);
+		if (room >= wanted) {
+			break;
+		}
+		delay(100);
+	}
+	if (room < wanted) {
+		return 0;
+	}
+	if (++a618_fence == 0) {
+		a618_fence = 1;
+	}
+	ring_emit(pkt7(CP_EVENT_WRITE, 1));
+	ring_emit(PC_CCU_INVALIDATE_DEPTH);
+	ring_emit(pkt7(CP_EVENT_WRITE, 1));
+	ring_emit(PC_CCU_INVALIDATE_COLOR);
+	for (uint32_t i = 0; i < count; i++) {
+		ring_emit(pkt7(CP_INDIRECT_BUFFER, 3));
+		ring_emit((uint32_t)addresses[i]);
+		ring_emit((uint32_t)(addresses[i] >> 32));
+		ring_emit(words[i]);
+	}
+	ring_emit(pkt7(CP_EVENT_WRITE, 4));
+	ring_emit(CACHE_FLUSH_TS);
+	ring_emit((uint32_t)(SCRATCH_VA + SCRATCH_FENCE));
+	ring_emit(0);
+	ring_emit(a618_fence);
+	ring_flush();
+	return a618_fence;
+}
+
+void
+a618_gpu_ib(uint64_t ib[2])
+{
+	ib[0] = ib[1] = 0;
+	if (a618_kept) {
+		ib[0] = gpu_r(0x092a) != 0 ? (uint64_t)gpu_r(0x0929) << 32 | gpu_r(0x0928) : 0;
+		ib[1] = gpu_r(0x092d) != 0 ? (uint64_t)gpu_r(0x092c) << 32 | gpu_r(0x092b) : 0;
+	}
+}
+
+uint32_t
+a618_gpu_mhz(void)
+{
+	return a618_kept ? gpu_levels[a618_level].mhz : 0;
+}
+
+/* The answers to msm's GET_PARAM; the numbers are msm_drm.h's. */
+bool
+a618_gpu_parameter(uint32_t which, uint64_t *value)
+{
+	switch (which) {
+	case 0x01: *value = 618; return true;                   /* GPU_ID */
+	case 0x02: *value = 512 * 1024; return true;            /* GMEM_SIZE */
+	case 0x03: *value = 0x06010800; return true;            /* CHIP_ID */
+	case 0x04: *value = gpu_levels[a618_level].mhz * 1000000ull; return true;       /* MAX_FREQ */
+	case 0x05: *value = mach_absolute_time(); return true;  /* TIMESTAMP */
+	case 0x06: *value = 0x100000; return true;              /* GMEM_BASE */
+	case 0x07: *value = 1; return true;                     /* PRIORITIES */
+	case 0x08:                                              /* PP_PGTABLE */
+	case 0x09:                                              /* FAULTS */
+	case 0x0a:                                              /* SUSPENDS */
+	case 0x11: *value = 0; return true;                     /* RAYTRACING */
+	case 0x10: *value = 14; return true;                    /* HIGHEST_BANK_BIT */
+	case 0x12: *value = 6; return true;                     /* UBWC_SWIZZLE */
+	case 0x13: *value = 0; return true;                     /* MACROTILE_MODE */
+	default: return false;                                  /* (VA_START and VA_SIZE: the kernel gives the addresses) */
+	}
+}
+
+/* A speed of the table the GMU was given: a6xx_gmu_set_freq()'s way with a GMU of the first protocol. */
+static bool
+gpu_speed(uint32_t level)
+{
+	uint32_t answer;
+
+	gpu_wr(gmu, GMU_DCVS_ACK_OPTION, 0);
+	gpu_wr(gmu, GMU_DCVS_PERF_SETTING, 3u << 28 | level);
+	gpu_wr(gmu, GMU_DCVS_BW_SETTING, 0xff);
+	if (!gmu_oob_set(7, "another speed")) {
+		gmu_oob_clear(7);
+		return false;
+	}
+	gmu_oob_clear(7);
+	answer = gpu_rd(gmu, GMU_DCVS_RETURN);
+	printf("a618: speed %u, %u MHz: %s (%#x)\n", level, gpu_levels[level].mhz, answer == 0 ? "taken" : "REFUSED", answer);
+	return answer == 0;
+}
+
+/* What a program does, done once from here: a buffer mapped, a command buffer in it run, what it wrote read. */
+static bool
+client_test(void)
+{
+	const uint64_t at = CLIENT_START + 0x12345000;
+	const uint32_t first = a618_fence + 1;
+	volatile uint32_t *words;
+	vm_offset_t memory;
+	uint64_t phys;
+	uint32_t length = 4;
+	bool good;
+
+	if (!dma_alloc(PAGE_SIZE, &memory, &phys) || !a618_gpu_map(at, phys, false)) {
+		return false;
+	}
+	a618_gpu_mapped();
+	words = (volatile uint32_t *)memory;
+	words[0] = pkt7(CP_MEM_WRITE, 3);
+	words[1] = (uint32_t)at + 0x800;
+	words[2] = 0;
+	words[3] = 0x618c0de5;
+	words[0x200] = 0;
+	darwin_barrier();
+	good = a618_gpu_submit(&at, &length, 1) == first;
+	for (unsigned i = 0; good && i < 100000 && !a618_gpu_done(first); i++) {
+		delay(1);
+	}
+	good = good && a618_gpu_done(first) && words[0x200] == 0x618c0de5;
+	printf("a618: a program's way, tried from here: %s (%#x)\n", good ? "WORKS" : "FAILED", words[0x200]);
+	if (!good) {
+		a618_gpu_report("the test failed");
+	}
+	return a618_gpu_unmap(at, 0x1000) && good;
+}
+
+/* With the tests passed, GX on and held (OOB_GPU): what Linux does after the queues' start, and the addresses made ready. */
+static bool
+gpu_keep_up(void)
+{
+	if (!dma_alloc(TABLES * 0x1000u, &tables, &tables_pa)) {
+		return false;
+	}
+	gmu_oob_clear(OOB_BOOT_SLUMBER);
+	gpu_wr(gmu, GMU_PWR_COL_KEEPALIVE, 1);
+	*(volatile uint32_t *)(cp_memory + SCRATCH_OFF + SCRATCH_FENCE) = 0;
+	darwin_barrier();
+	(void)PE_parse_boot_argn("a618_level", &a618_level, sizeof(a618_level));
+	a618_level = MAX(1u, MIN(a618_level, gx_levels - 1));
+	if (!gpu_speed(a618_level)) {
+		a618_level = GX_BOOT_LEVEL;
+	}
+	a618_kept = a618_ours = true;
+	if (!client_test()) {
+		a618_kept = false;
+		gpu_wr(gmu, GMU_PWR_COL_KEEPALIVE, 0);
+		return false;
+	}
+	return true;
+}
+
+/* The run is ending: what the core has been given it finishes, then everything is given back as a stage 7 does. */
+void
+a618_gpu_stop(void)
+{
+	bool done = false;
+
+	if (!a618_kept) {
+		return;
+	}
+	for (unsigned i = 0; i < 5000 && !(done = a618_gpu_done(a618_fence)); i++) {
+		delay(100);
+	}
+	printf("a618: the GPU is given back (%s; %u submissions)\n", done ? "it had finished" : "STILL AT WORK", a618_fence);
+	a618_kept = false;
+	gpu_w(A6XX_CP_SQE_CNTL, 0);
+	if (!zap_shutdown() && zap_running()) {
+		return;
+	}
+	gpu_wr(gmu, GMU_PWR_COL_KEEPALIVE, 0);
+	gmu_oob_clear(OOB_GPU);
+	gpu_gx_slumber();
+	gpu_gmu_reset();
+	smmu_release();
+}
+
+/* A panic, or the way back to the loader: only that nothing of the GPU writes to memory any more. */
+void
+a618_gpu_quiesce(void)
+{
+	if (!a618_kept) {
+		return;
+	}
+	a618_kept = false;
+	gpu_w(A6XX_CP_SQE_CNTL, 0);
 	gpu_wr(gmu, GMU_CM3_SYSRESET, 1);
-	delay(10);
-	gpu_gmu_state("reset again");
+	for (unsigned i = 0; i < 3; i++) {
+		gpu_wr(smmu_base, SMMU_SMR(i), 0);
+		gpu_wr(smmu_base, SMMU_S2CR(i), 0x200ff);       /* (as the firmware leaves them: to fault) */
+	}
 }
 
 static void
@@ -2384,7 +2778,7 @@ a618_run(int mode)
 		gx = rail && gpu_sptprac(true);
 	}
 	if (booted && (mode < 5 || gx) && gpu_hfi_start() && mode >= 5) {
-		if (!gpu_gx_test(mode)) {
+		if (!gpu_gx_test(mode) || a618_kept) {
 			return;
 		}
 	} else if (rail) {
@@ -2614,6 +3008,11 @@ a618_thread(void *arg, wait_result_t wr)
 		a618_run(a618_mode);
 	}
 	wdt_off_and_notes_closed();
+	if (a618_kept) {
+		darwin_gpu_addresses(CLIENT_START, CLIENT_SIZE);
+		printf("a618: THE GPU STAYS ON for the system to draw with, at %u MHz: the service DarwinGPU\n", a618_gpu_mhz());
+		DarwinGPUStart();
+	}
 	(void)thread_terminate(current_thread());
 }
 
@@ -2626,8 +3025,8 @@ miatoll_a618_init(void)
 		return;
 	}
 	(void)PE_parse_boot_argn("a618_slow", &a618_slow, sizeof(a618_slow));
-	if (a618_mode > 7 && a618_mode < 100) {
-		a618_mode = 7;
+	if (a618_mode > 8 && a618_mode < 100) {
+		a618_mode = 8;
 	}
 	if (kernel_thread_start(a618_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);
