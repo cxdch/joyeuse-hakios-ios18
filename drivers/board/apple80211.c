@@ -174,6 +174,25 @@ struct apple80211_assoc {
 	uint8_t rest[0x250 - 0x88];
 };
 
+/*
+ * ... and as iOS 18's IO80211 sends it (_performAssociation of 18.7.8): 900 bytes. The kinds of authentication have 32 bits
+ * each there, so that all from the name's length on is four bytes further along, and otherwise the same. A network of WPA2
+ * comes with the key already made of the passphrase (32 bytes, kind 6). Read as the layout above, its open system (1, the
+ * lower kind) was the upper one, and every join from Settings was refused as an enterprise network's.
+ */
+struct apple80211_assoc_18 {
+	uint32_t version;
+	uint16_t mode, unused_0;
+	uint32_t auth_lower, auth_upper;
+	uint32_t ssid_length;
+	uint8_t ssid[32];
+	uint8_t bssid[6], unused_1[2];
+	uint32_t key_version, key_length, key_cipher;
+	uint16_t key_flags, key_index;
+	uint8_t key[64];
+	uint8_t rest[0x384 - 0x8c];
+};
+
 #define CIPHER_PMK              6
 #define CIPHER_PASSPHRASE       10
 
@@ -181,15 +200,17 @@ struct apple80211_assoc {
  * The kind of authentication a join asks for (auth_upper), a bit each. 2 and 8 are WPA and WPA2 with a passphrase
  * (apple80211_var.h), what the station does. The others below were read out of IO80211 and eapolclient of iOS 16.7 by
  * the OnePlus Nord 2 port; that Darwin 26 and 27 number them the same is not known. The layout of the request itself
- * is the same there up to the key (its kind at 0x40, the passphrase at 0x48).
+ * is the same there up to the key (its kind at 0x40, the passphrase at 0x48). iOS 18.7.8 numbers them the same, and has
+ * WPA3's newer kinds past 16 bits (out of its choice by the network's own list: SAE 0x1000, with fast transition 0x2000,
+ * with the group's hash 0x10000 and 0x20000).
  */
 #define AUTH_UPPER_PASSPHRASE   (0x2u | 0x8u)
 
 static const struct {
-	uint16_t bits;
+	uint32_t bits;
 	const char *name, *why;
 } auth_unbuilt[] = {
-	{ 0x1000, "WPA3 Personal (SAE)", "the radio's firmware leaves SAE's exchange to the host, and the station has none" },
+	{ 0x1000 | 0x2000 | 0x10000 | 0x20000, "WPA3 Personal (SAE)", "the radio's firmware leaves SAE's exchange to the host, and the station has none" },
 	{ 0x0400, "WPA2 with a passphrase and SHA-256 (PSK-SHA256)", "the station's handshake is HMAC-SHA1's alone, and the "
 	  "protected management frames this kind comes with are not done" },
 	{ 0x1 | 0x4 | 0x80 | 0x800 | 0x4000 | 0x8000, "an enterprise network (802.1X)", "the station has no EAP" },
@@ -227,6 +248,11 @@ struct apple80211_link_changed {
 
 _Static_assert(sizeof(struct apple80211_assoc) == 592 && offsetof(struct apple80211_assoc, key) == 0x48,
     "the association request as Darwin 16.5 has it");
+_Static_assert(sizeof(struct apple80211_assoc_18) == 900 && offsetof(struct apple80211_assoc_18, ssid_length) == 0x10 &&
+    offsetof(struct apple80211_assoc_18, key) == 0x4c, "the association request as iOS 18.7.8 has it");
+_Static_assert(offsetof(struct apple80211_assoc_18, rest) - offsetof(struct apple80211_assoc_18, ssid_length) ==
+    offsetof(struct apple80211_assoc, rest) - offsetof(struct apple80211_assoc, ssid_length),
+    "the two are the same from the name's length to the key's end");
 _Static_assert(sizeof(struct apple80211_link_changed) == 32 && offsetof(struct apple80211_link_changed, reason) == 0x14,
     "the link event as Darwin 16.5 reads it");
 _Static_assert(sizeof(struct apple80211_channels) == 4824, "the channel list as Darwin 16.5 has it");
@@ -677,10 +703,34 @@ out:
 	return error;
 }
 
+/* A join's request in iOS 18's layout, whichever of the two it came in: the length tells them apart. */
+static int
+join_copyin(const struct apple80211req *request, struct apple80211_assoc_18 *asked)
+{
+	const size_t same = offsetof(struct apple80211_assoc, ssid_length);
+	struct {
+		uint32_t version;
+		uint16_t mode, auth_lower, auth_upper, unused_0;
+	} first;
+	int error;
+
+	if (request->req_len == sizeof(*asked)) {
+		return copyin(request->req_data, asked, offsetof(struct apple80211_assoc_18, rest));
+	}
+	_Static_assert(sizeof(first) == offsetof(struct apple80211_assoc, ssid_length), "what comes before the name's length");
+	if ((error = copyin(request->req_data, &first, sizeof(first))) != 0) {
+		return error;
+	}
+	asked->auth_lower = first.auth_lower;
+	asked->auth_upper = first.auth_upper;
+	return copyin(request->req_data + same, (uint8_t *)asked + offsetof(struct apple80211_assoc_18, ssid_length),
+	           offsetof(struct apple80211_assoc, rest) - same);
+}
+
 static int
 set_join(const struct apple80211req *request, char *said, size_t said_size)
 {
-	struct apple80211_assoc *asked;
+	struct apple80211_assoc_18 *asked;
 	struct darwin_sta_join *what;
 	int error = 0, refused;
 
@@ -689,7 +739,7 @@ set_join(const struct apple80211req *request, char *said, size_t said_size)
 	}
 	asked = kalloc_data(sizeof(*asked), Z_WAITOK | Z_ZERO);
 	what = kalloc_data(sizeof(*what), Z_WAITOK | Z_ZERO);
-	if (asked == NULL || what == NULL || (error = copyin(request->req_data, asked, offsetof(struct apple80211_assoc, rest))) != 0) {
+	if (asked == NULL || what == NULL || (error = join_copyin(request, asked)) != 0) {
 		error = asked == NULL || what == NULL ? ENOMEM : error;
 		goto out;
 	}

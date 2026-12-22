@@ -698,7 +698,7 @@ join_kinds_not_built(void)
 	assoc.auth_upper = 0x0400 | 0x8;
 	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == 0 && joins == 3, "PSK-SHA256 or WPA2: WPA2");
 	/* a kind whose number is not known is left to the station, as before */
-	assoc.auth_upper = 0x2000;
+	assoc.auth_upper = 0x0200;
 	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == 0 && joins == 4, "a kind not known");
 
 	/* a key of a kind the station does not take (WEP's 104 bits): refused, and said */
@@ -707,6 +707,56 @@ join_kinds_not_built(void)
 	assoc.key_length = 13;
 	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == EINVAL && joins == 4, "WEP");
 	CHECK(strstr(log_text, "A JOIN WITH A KEY OF KIND 2 (13 bytes) IS REFUSED") != NULL, "and said: %s", log_text);
+}
+
+/*
+ * a join as iOS 18 sends it: 900 bytes, everything from the name's length on four bytes further along, the key made of the
+ * passphrase already; an open network; WPA3's newer kinds, past 16 bits, refused; nothing of the name or the key in the log
+ */
+static void
+join_ios18(void)
+{
+	struct apple80211_assoc_18 assoc;
+
+	memset(&assoc, 0, sizeof(assoc));
+	assoc.version = 1;
+	assoc.mode = 2;
+	assoc.auth_lower = 1;
+	assoc.auth_upper = 8;
+	assoc.ssid_length = 4;
+	memcpy(assoc.ssid, "home", 4);
+	memcpy(assoc.bssid, "\x02\x11\x22\x33\x44\x55", 6);
+	assoc.key_version = 1;
+	assoc.key_length = 32;
+	assoc.key_cipher = CIPHER_PMK;
+	memcpy(assoc.key, "0123456789abcdefghijklmnopqrstuv", 32);
+	CHECK(sizeof(assoc) == 900 && request(true, 20, &assoc, sizeof(assoc), NULL) == 0 && joins == 1, "asked");
+	CHECK(asked_join.security == DARWIN_STA_WPA2_PSK && asked_join.passphrase_length == 0 &&
+	    memcmp(asked_join.pmk, "0123456789abcdefghijklmnopqrstuv", 32) == 0, "WPA2 with the key itself");
+	CHECK(asked_join.ssid_length == 4 && memcmp(asked_join.ssid, "home", 4) == 0 &&
+	    memcmp(asked_join.bssid, "\x02\x11\x22\x33\x44\x55", 6) == 0, "the name and the access point");
+	CHECK(strstr(log_text, "home") == NULL && !printed_has("home") && !printed_has("0123456789abcdef"), "neither in the log");
+
+	assoc.key_cipher = CIPHER_PASSPHRASE;
+	assoc.key_length = 10;
+	memcpy(assoc.key, "secretpass", 10);
+	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == 0 && joins == 2 && asked_join.passphrase_length == 10 &&
+	    memcmp(asked_join.passphrase, "secretpass", 10) == 0, "with the passphrase");
+
+	assoc.auth_upper = 0;
+	assoc.key_length = 0;
+	assoc.key_cipher = 0;
+	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == 0 && joins == 3 && asked_join.security == DARWIN_STA_OPEN, "an open network");
+
+	assoc.auth_upper = 0x10000;
+	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == EINVAL && joins == 3, "WPA3 with the group's hash");
+	CHECK(strstr(log_text, "A JOIN OF WPA3 Personal (SAE) IS REFUSED (authentication 0x10000)") != NULL, "and said: %s", log_text);
+	assoc.auth_upper = 4;
+	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == EINVAL && joins == 3, "an enterprise network");
+
+	assoc.auth_upper = 8;
+	assoc.ssid_length = 33;
+	CHECK(request(true, 20, &assoc, sizeof(assoc), NULL) == EINVAL && joins == 3, "a name of 33 bytes");
 }
 
 /* what the card says it can do: WPA2 among it, and neither protected management frames (52) nor SAE (75), not done */
@@ -733,7 +783,7 @@ main(int argc, char **argv)
 		{ "rates_in_two_elements", rates_in_two_elements }, { "a_cut_off_element", a_cut_off_element }, { "refusals", refusals },
 		{ "power_and_state", power_and_state }, { "channels_marked", channels_marked }, { "rssi_bounds", rssi_bounds }, { "link_changes", link_changes }, { "the_most_rates", the_most_rates },
 		{ "sets_by_root_alone", sets_by_root_alone }, { "scan_asked_while_read", scan_asked_while_read },
-		{ "join_not_darwins", join_not_darwins }, { "join_kinds_not_built", join_kinds_not_built }, { "capabilities", capabilities },
+		{ "join_not_darwins", join_not_darwins }, { "join_kinds_not_built", join_kinds_not_built }, { "join_ios18", join_ios18 }, { "capabilities", capabilities },
 	};
 
 	if (argc < 2) {
