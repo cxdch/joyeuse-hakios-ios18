@@ -15,8 +15,8 @@ device tree are from it.
 
 The kernel never writes the storage: `board.dts` names no `storage { }`. The loader does, whatever `bench` says of itself: its
 log goes raw into the partition `logdump`, unless it is built with `-DLOADER_LOG_IN_RAM`, as here. The payload is at `0xB0000000` in this phone's UEFI, so
-the loader is built with `LOADER_CFLAGS="-DPAYLOAD_BASE=0xB0000000ULL -DLOADER_LOG_IN_RAM" arch/arm64/boot/build.sh`, as
-`.github/workflows/miatoll.yml` does.
+the loader is built with `BOARD=miatoll arch/arm64/boot/build.sh`, which takes both from `loader.cflags` here, as
+`.github/workflows/miatoll.yml` does. (Without them it writes that partition, and gives the kernel 832 MB less RAM.)
 
 ## iOS 18
 

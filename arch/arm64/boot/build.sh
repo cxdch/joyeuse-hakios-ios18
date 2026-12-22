@@ -11,7 +11,9 @@
 # LOADER_CFLAGS adds to the compiler's flags: where the boot shim of a phone's UEFI puts the payload
 # elsewhere than at 0xF0000000, or reserves more than 64 MB for it, say so here, e.g.
 #   LOADER_CFLAGS="-DPAYLOAD_BASE=0xE8000000ULL -DPAYLOAD_MAX_SIZE=0x08000000ULL" arch/arm64/boot/build.sh
-# (arch/arm64/boot/src/conventions.h has both).
+# (arch/arm64/boot/src/conventions.h has both). BOARD=NAME takes that board's, which its package keeps in
+# arch/arm64/boot/dts/NAME/loader.cflags. The flags of a build are left beside it, in loader.flags: bench compares them
+# with its board's (built without miatoll's, the loader cut that phone's RAM in two and gave the kernel 832 MB less).
 #
 # Which iPhone Darwin is told it runs on is identity.h, made here from the device tree of your own IPSW: the one
 # darwin/tools/unpack.sh leaves as $IOS/DeviceTree.bin (IOS: ios27 beside the repository), or IDENTITY=FILE.
@@ -24,6 +26,9 @@ DARWIN_TREE=$TOP
 export DARWIN_TREE
 # shellcheck source=../../../build.config.loader
 . "$TOP/${LOADER_BUILD_CONFIG:-build.config.loader}"
+if [ -n "${BOARD:-}" ] && [ -z "$LOADER_CFLAGS" ] && [ -f "$HERE/dts/$BOARD/loader.cflags" ]; then
+	LOADER_CFLAGS=$(cat "$HERE/dts/$BOARD/loader.cflags")
+fi
 DT=${IDENTITY:-${IOS:-$TOP/../ios27}/DeviceTree.bin}
 # LOADER_OUT=DIR: loader.efi (and loader.obj) there instead of here, e.g. one of another PAYLOAD_BASE for QEMU
 OUT=$(cd "${LOADER_OUT:-$HERE}" && pwd)
@@ -46,4 +51,5 @@ fi
 # is in the middle of the phone's largest block of RAM, which XNU needs in one piece.
 # /Brepro: no link time in the file, so the same sources give the same loader.efi byte for byte.
 "$LOADER_LINK" /subsystem:efi_application /entry:efi_main /nodefaultlib /base:"$LOADER_BASE" /Brepro /out:"$OUT/loader.efi" "$OUT/loader.obj"
+echo "$LOADER_CFLAGS" > "$OUT/loader.flags"
 ls -la "$OUT/loader.efi"

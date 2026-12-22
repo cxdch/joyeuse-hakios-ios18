@@ -220,6 +220,10 @@ enter() {
 	fi
 	check_product
 	[ -f $L ] || die "no $L: arch/arm64/boot/build.sh"
+	# (a board whose loader has flags of its own: where its payload lies, no log in its storage)
+	local flags=arch/arm64/boot/dts/$BOARD/loader.cflags
+	[ ! -f "$flags" ] || cmp -s "$flags" "${L%.efi}.flags" ||
+		die "$L was not built with $BOARD's flags: BOARD=$BOARD arch/arm64/boot/build.sh"
 	arch/arm64/boot/mkpayload.py -o usb-payload.bin loader.efi=$L --usb > /dev/null || die "the payload was not made"
 	arch/arm64/boot/mkboot.py --board "$BOARD" -p usb-payload.bin -o resident.img > /dev/null || exit 1
 	# Right after the phone enters its bootloader the first "boot" is sometimes not taken: twice.

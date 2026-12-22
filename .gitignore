@@ -3,6 +3,7 @@ __pycache__/
 *.o
 *.dylib
 *.efi
+/arch/arm64/boot/loader.flags
 *.bin
 *.mbn
 *.dtb
