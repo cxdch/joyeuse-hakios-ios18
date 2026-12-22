@@ -10,7 +10,7 @@ device tree are from it.
 | --- | --- |
 | Described, with a driver in this kernel | cores and their clocks (OSM), interrupt controller, virtual timer on interrupt 19, PMIC arbiter, power and volume keys, RTC, temperature sensors, UFS controller, the firmware's framebuffer |
 | Not described on purpose | the pins: this SoC has them in separate tiles, the drivers take one address |
-| Carried over from `hakios`, started with an argument, not yet seen with this kernel | touch (`ft8756=1` Huaxing panel, `nt36675=1` Tianma), backlight (`backlight=2`, the PM6150L's WLED), battery (`qg=1 charge=1`), torch (`torch=3`), vibration (`aw8624=N`; a joyeuse's Android has `qti-haptics` instead: look first, `aw8624=1`). `firmware/miatoll/fw/` has their files |
+| Carried over from `hakios`, started with an argument | touch (`ft8756=1` Huaxing panel, `nt36675=1` Tianma), backlight (`backlight=2`, the PM6150L's WLED), battery (`qg=1 charge=1`), torch (`torch=3`), vibration (`aw8624=5`), the audio DSP and the speaker (`adsp=1 sound=4`), Wi-Fi (`modem=1 wifi=1`), GPU (`a618=8`). `firmware/miatoll/fw/` has their files |
 | Still to be carried over | USB network |
 
 The kernel never writes the storage: `board.dts` names no `storage { }`. The loader does, whatever `bench` says of itself: its

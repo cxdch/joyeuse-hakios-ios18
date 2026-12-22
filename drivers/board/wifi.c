@@ -3165,13 +3165,23 @@ step_exchange(void)
  * the radio's. Neither the board file nor the SoC file has the window (the tree has no node for
  * it, see above), so it is the one the firmware has given on this SoC, 2 MB at 0x61e00000 in the
  * first PCIe controller's memory window -- written here, once, for board/wlfw.c, board/lx.c and
- * step 16 below. Not known for any other radio.
+ * step 16 below. Not known for any other radio but the next one.
+ *
+ * miatoll's WCN3990 is on the SoC itself, and Android's tree has its window (qcom,icnss@18800000: 8 MB); Linux's
+ * ath10k takes it from there, not from the firmware.
  */
 #define RADIO_REGISTERS         0x61e00000u
+#define RADIO_REGISTERS_SNOC    0x18800000u
+#define RADIO_SNOC_SIZE         0x00800000u
 
 bool
 darwin_wifi_radio_window(uint64_t *physical, uint64_t *size)
 {
+	if (darwin_is_miatoll()) {
+		*physical = RADIO_REGISTERS_SNOC;
+		*size = RADIO_SNOC_SIZE;
+		return true;
+	}
 	if (!darwin_board_has(DARWIN_HAS_WIFI_WCN6750)) {
 		return false;
 	}
