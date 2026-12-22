@@ -270,8 +270,9 @@ fts_write(const uint8_t *buf, uint32_t length)
 	return false;
 }
 
+/* one frame; the data is there whether the CRC is right (true) or not */
 static bool
-fts_read(uint8_t address, uint8_t *data, uint32_t length)
+fts_read_once(uint8_t address, uint8_t *data, uint32_t length)
 {
 	const uint32_t offset = FTS_HEADER + FTS_DUMMY;
 	uint32_t total = offset + length + 2;
@@ -279,17 +280,23 @@ fts_read(uint8_t address, uint8_t *data, uint32_t length)
 	if (length == 0 || total > sizeof(frame_tx)) {
 		return false;
 	}
+	memset(frame_tx, 0, total);
+	frame_tx[0] = address;
+	frame_tx[1] = FTS_READ_CRC;
+	frame_tx[2] = (uint8_t)(length >> 8);
+	frame_tx[3] = (uint8_t)length;
+	spi_transfer(frame_tx, frame_rx, total);
+	spin_ns(FTS_CS_HIGH_US * 1000ull);       /* (at least this long: a sleep would oversleep it, and the report waits) */
+	memcpy(data, frame_rx + offset, length);
+	return !(frame_rx[3] & 0xa0) &&
+	       fts_crc(frame_rx + offset, length) == (uint16_t)(frame_rx[offset + length] | frame_rx[offset + length + 1] << 8);
+}
+
+static bool
+fts_read(uint8_t address, uint8_t *data, uint32_t length)
+{
 	for (int attempt = 0; attempt < 3; attempt++) {
-		memset(frame_tx, 0, total);
-		frame_tx[0] = address;
-		frame_tx[1] = FTS_READ_CRC;
-		frame_tx[2] = (uint8_t)(length >> 8);
-		frame_tx[3] = (uint8_t)length;
-		spi_transfer(frame_tx, frame_rx, total);
-		spin_ns(FTS_CS_HIGH_US * 1000ull);       /* (at least this long: a sleep would oversleep it, and the report waits) */
-		if (!(frame_rx[3] & 0xa0) &&
-		    fts_crc(frame_rx + offset, length) == (uint16_t)(frame_rx[offset + length] | frame_rx[offset + length + 1] << 8)) {
-			memcpy(data, frame_rx + offset, length);
+		if (fts_read_once(address, data, length)) {
 			return true;
 		}
 	}
@@ -489,7 +496,7 @@ chip_ready(void)
 /* ---- reports ---------------------------------------------------------------------------------------- */
 
 #define MAX_POINTS              10
-#define REPORT_LENGTH           (2 + 6 * MAX_POINTS)
+#define REPORT_READ             90      /* what Xiaomi's driver reads: the points, then room for a gesture (pnt_buf_size - 1) */
 #define SCREEN_WIDTH            1080
 #define SCREEN_HEIGHT           2400
 #define EVENT_UP                1
@@ -547,19 +554,51 @@ contacts_lift_all(void)
 	contacts_lift_unseen(none);
 }
 
+/* a report by its form: 0x9N, up to ten points, every one that is used on the screen */
+static bool
+report_plausible(const uint8_t *r)
+{
+	if ((r[0] & 0xf0) != 0x90 || (r[1] & 0x0f) > MAX_POINTS) {
+		return false;
+	}
+	for (unsigned i = 0; i < MAX_POINTS; i++) {
+		const uint8_t *p = r + 2 + 6 * i;
+
+		if (p[2] >> 4 >= MAX_POINTS) {
+			continue;
+		}
+		if (((uint32_t)(p[0] & 0x0f) << 8 | p[1]) >= SCREEN_WIDTH || ((uint32_t)(p[2] & 0x0f) << 8 | p[3]) >= SCREEN_HEIGHT) {
+			return false;
+		}
+	}
+	return true;
+}
+
 /* false: the chip has lost its firmware (reads ef ef ef) */
 static bool
 report_read(void)
 {
-	uint8_t r[REPORT_LENGTH];
-	bool seen[MAX_POINTS] = { false };
+	static unsigned shown;
+	uint8_t r[REPORT_READ];
+	bool seen[MAX_POINTS] = { false }, checked;
 
-	if (!fts_read(0x01, r, sizeof(r))) {
-		reports_bad++;
-		return true;
+	/*
+	 * Once, not again when the CRC is wrong: the chip has the report ready for one read, and gives the next something
+	 * else. A replacement screen's chip may put its CRC where another length would have it, so a report that is
+	 * one by its form is taken without.
+	 */
+	checked = fts_read_once(0x01, r, sizeof(r));
+	if (shown < 12) {
+		shown++;
+		printf("ft8756: report %02x %02x  %02x %02x %02x %02x %02x %02x  %02x, status %02x, CRC %s\n", r[0], r[1], r[2], r[3],
+		    r[4], r[5], r[6], r[7], r[8], frame_rx[3], checked ? "right" : "wrong");
 	}
 	if (r[0] == 0xef && r[1] == 0xef && r[2] == 0xef) {
 		return false;
+	}
+	if (!checked && !report_plausible(r)) {
+		reports_bad++;
+		return true;
 	}
 	if ((r[0] & 0xf0) != 0x90) {
 		if (reports_bad++ < 5) {
