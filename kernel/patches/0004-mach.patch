@@ -155,13 +155,14 @@ diff --git a/osfmk/ipc/ipc_policy.c b/osfmk/ipc/ipc_policy.c
  #include <ipc/ipc_service_port.h>
  #include <ipc/port.h>
  
-@@ -100,6 +101,14 @@ TUNABLE(bool, ool_port_array_enforced, "ool_port_array_enforced", true);
+@@ -100,6 +101,15 @@ TUNABLE(bool, ool_port_array_enforced, "ool_port_array_enforced", true);
  
  TUNABLE(bool, cv_notif_port_required_enforced, "cv_notif_port_required_enforced", false);
  
 +/*
 + * darwin: ipc_opted_out=1, for a user space older than this kernel (iOS 18.7.8): every task is opted out of the port
-+ * policies its system was not written for, by the flag this kernel has for old programs on macOS. Without it SpringBoard
++ * policies its system was not written for, as this kernel does old programs on macOS (IPC_SPACE_POLICY_OPTED_OUT, which
++ * is no bit at all in an iPhone's: hence the look in ipc_should_apply_policy()). Without it SpringBoard
 + * (port arrays: kGUARD_EXC_DESCRIPTOR_VIOLATION) and runningboardd and pkd (reply ports:
 + * kGUARD_EXC_REQUIRE_REPLY_PORT_SEMANTICS) were killed at every start.
 + */
@@ -170,18 +171,19 @@ diff --git a/osfmk/ipc/ipc_policy.c b/osfmk/ipc/ipc_policy.c
  #pragma mark policy options
  
  inline bool
-@@ -146,6 +155,10 @@ ipc_policy_for_task(task_t task)
- 	}
- #endif /* XNU_TARGET_OS_OSX */
+@@ -293,6 +303,11 @@ ipc_should_apply_policy(
+ 	 */
+ 	assert(!(requested_level & IPC_SPACE_POLICY_DEFAULT) || requested_level == IPC_SPACE_POLICY_DEFAULT);
  
-+	if (ipc_opted_out) {
-+		policy |= IPC_SPACE_POLICY_OPTED_OUT;
++	/* darwin: (whether a space is the kernel's own is no policy, and still answered) */
++	if (ipc_opted_out && !(requested_level & IPC_SPACE_POLICY_KERNEL)) {
++		return false;
 +	}
 +
- 	if (task_has_ipc_containment_vessel(task)) {
- 		policy |= IPC_SPACE_POLICY_CONTAINED;
- 	}
-@@ -2031,6 +2044,28 @@ ipc_sec_policy_configs_validate(void)
+ 	/* Do not apply security policies on these binaries to avoid bincompat regression */
+ 	if ((current_policy & IPC_SPACE_POLICY_SIMULATED) ||
+ 	    (current_policy & IPC_SPACE_POLICY_OPTED_OUT) ||
+@@ -2031,6 +2046,28 @@ ipc_sec_policy_configs_validate(void)
  STARTUP(TUNABLES, STARTUP_RANK_LAST, ipc_sec_policy_configs_validate);
  #endif /* DEVELOPMENT || DEBUG */
  
