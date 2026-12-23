@@ -302,7 +302,7 @@ class Bench(unittest.TestCase):
             fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
             done = self.bench('ramdisk', 'none')
             self.assertEqual(done.returncode, 1)
-            self.assertIn('a run is in progress: only state, screenshot, log, stop and reboot now', done.stderr)
+            self.assertIn('a run is in progress: only state, screenshot, log, say, stop and reboot now', done.stderr)
             done = self.bench('state')
             self.assertEqual(done.returncode, 0, 'state is taken')
 

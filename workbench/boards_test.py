@@ -1192,7 +1192,9 @@ class Generate(Sandbox):
         path.write_text(listed + '/ {\n\twifi {\n\t\tradio-model = <0>;\n\t\tdsp-memory = <0x9ae00000>;\n\t\tdsp-memory-size = <0x1900000>;\n\t};\n};\n')
         self.assertEqual(self.problems(), '')
         self.assertIn('.wifi = { .radio_model = 0, .early_pool_mb = 0, .dsp_memory = 0x9ae00000, .dsp_memory_size = 0x01900000,\n\t\t\t'
-                      '.pin = { -1, -1, -1 }, .supply = { "", "", "" },\n\t\t\t.board_data = "board.bin", .regdb = "regdb.bin" },',
+                      '.pin = { -1, -1, -1 }, .supply = { "", "", "" },\n\t\t\t'
+                      '.radio_addresses = 0x00000000, .msi_register = 0x00000000,\n\t\t\t'
+                      '.board_data = "board.bin", .regdb = "regdb.bin" },',
                       boards.table_text(*boards.load()))
         socs, found = boards.load()
         self.assertNotIn('dsp_memory and dsp_memory_size in [wifi] of the board file',
@@ -2245,11 +2247,19 @@ class Packages(Sandbox):
         self.assertEqual(sorted(boards.load()[1]), ['other', 'phone'])
         self.assertIn('.name = "other"', boards.table_text(*boards.load()))
 
-    def test_a_package_of_the_repository_comes_before_one_of_the_same_name_elsewhere(self):
+    def test_a_package_in_more_devices_overrides_the_repository_one(self):
+        # DARWIN_DEVICES / --devices overrides a built-in package of the same name (e.g. a phone's private GPT storage { }
+        # overlay kept outside git alongside an in-tree board.dts); earlier MORE_DEVICES entries win over later ones.
         elsewhere = self.dir / 'elsewhere'
         self.package(elsewhere, 'phone')
         boards.MORE_DEVICES.append(elsewhere)
-        self.assertEqual(boards.load()[1]['phone']['description'], 'A phone')
+        self.assertEqual(boards.load()[1]['phone']['description'], 'A package')
+        second = self.dir / 'second'
+        self.package(second, 'phone')
+        (second / 'phone/board.dts').write_text(
+            (second / 'phone/board.dts').read_text().replace('A package', 'Later package'))
+        boards.MORE_DEVICES.append(second)
+        self.assertEqual(boards.load()[1]['phone']['description'], 'A package')
 
     def test_what_is_wrong_with_a_package_elsewhere_is_said_with_its_path(self):
         elsewhere = self.dir.parent / (self.dir.name + '-elsewhere')

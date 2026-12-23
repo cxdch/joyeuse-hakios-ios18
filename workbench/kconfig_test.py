@@ -253,11 +253,12 @@ class Tree(unittest.TestCase):
     def test_each_fragment(self):
         k = kconfig.Kconfig()
         on = {}
-        for name in ('darwin', 'phone', 'qemu', 'bringup'):
+        for name in ('darwin', 'phone', 'qemu', 'bringup', 'ios18'):
             values, warnings, _ = kconfig.configuration(k, [name])
             self.assertEqual(warnings, [], name)
             on[name] = {n for n, v in values.items() if v}
-        self.assertEqual(on['darwin'], set(k.symbols), 'darwin: every symbol')
+        self.assertEqual(on['darwin'], set(k.symbols) - {'USER_SPACE_IOS18'}, 'darwin: every default-enabled symbol')
+        self.assertIn('USER_SPACE_IOS18', on['ios18'])
         self.assertNotIn('VIRTIO_BLK', on['phone'])
         self.assertNotIn('ADRENO_A6XX', on['qemu'])
         self.assertIn('VIRTIO_INPUT', on['qemu'])

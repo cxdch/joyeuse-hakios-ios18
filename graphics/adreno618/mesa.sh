@@ -1,11 +1,13 @@
 #!/bin/bash
-# Mesa 25.0.7 (OSMesa with OpenGL ES contexts, softpipe + freedreno) for iOS arm64/arm64e, on Linux.
+# Mesa 25.0.7 (OSMesa with OpenGL ES contexts, softpipe + freedreno) for iOS/iPadOS arm64 or arm64e, on Linux.
+# Environment: GLES_WORK (default: <repo>/../gles), DARWIN_ARCH (auto-detected via env.sh), JOBS (default: 1).
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
 # shellcheck source=../../darwin/userland/env.sh
 source "$REPO/darwin/userland/env.sh"
-W=${GLES_WORK:-$HOME/hakios/gles}
+W=${GLES_WORK:-$(cd "$REPO/.." && pwd)/gles}
+[ -d "$W/mesa" ] || { echo "mesa.sh: no $W/mesa (set GLES_WORK and run graphics/adreno618/merge.py first)" >&2; exit 1; }
 cd "$W"
 CC="$XNUDEPS/host/bin/xnu-clang"
 ARCH=${DARWIN_ARCH:-arm64e}

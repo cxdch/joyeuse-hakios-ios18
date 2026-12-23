@@ -1,12 +1,13 @@
 # shellcheck shell=bash
-# What the iOS 26/27 scripts share; sourced by them, not run. Each can be set before:
+# What the iOS/iPadOS 18/26/27 scripts share; sourced by them, not run. Each can be set before:
 #
-#   IOS     the unpacked IPSW (darwin/tools/unpack.sh) and the images made from it; default: ios27 beside the
-#           repository
-#   OBJ     our arm64e programs and libraries for that IPSW (inj26.sh, root26-darwin.sh); default: $IOS/obj
-#   BOARD   the phone the small image is for: its firmware/BOARD/fw/ goes in. Default: DARWIN_BOARD, or the
-#           only device package here with a uefi { } node; none: an image without a phone's firmware
-#   LDID    ldid (procursus' or theos'), for the signatures of what we build
+#   IOS          the unpacked IPSW (darwin/tools/unpack.sh) and the images made from it; default: ios27 beside the
+#                repository
+#   OBJ          our arm64/arm64e programs and libraries for that IPSW (inj26.sh, root26-darwin.sh); default: $IOS/obj
+#   DARWIN_ARCH  arm64 (plain arm64, e.g. iPad 7 / A10) or arm64e (A12+, with pacstrip); auto-detected from $IOS/dyld
+#   BOARD        the phone the small image is for: its firmware/BOARD/fw/ goes in. Default: DARWIN_BOARD, or the
+#                only device package here with a uefi { } node; none: an image without a phone's firmware
+#   LDID         ldid (procursus' or theos'), for the signatures of what we build
 #   DARWIN_SDK, DARWIN_LD  the iPhoneOS 16.5 SDK and ld64, when they are not theos' (sdks/, toolchain/)
 #
 # and they get US, the user-space sources of the first generation that iOS 26/27 still uses

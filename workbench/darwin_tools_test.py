@@ -97,14 +97,15 @@ class Arm64e(unittest.TestCase):
 
 class Pruned(unittest.TestCase):
     def test_what_a_pruned_image_leaves_out(self):
-        for rel in ('Applications/Setup.app/Setup', 'Applications/CollectionsPosterApp.app/x',
+        for rel in ('Applications/Bridge.app/Bridge', 'Applications/CollectionsPosterApp.app/x',
                     'System/Library/Isp/fw.bin', 'System/Library/Fonts/AppFonts/a.ttf',
                     'System/Library/CoreImage/PortraitFilters.cifilter/x.metallib',
                     'System/Library/PrivateFrameworks/CameraEffectsKit.framework/Assets.car'):
             self.assertTrue(mkimage26.pruned(rel), rel)
 
     def test_what_it_keeps(self):
-        for rel in ('Applications/Preferences.app/Preferences', 'Applications/Maps.app/Maps', 'Applications/MapsLike.app/x',
+        for rel in ('Applications/Preferences.app/Preferences', 'Applications/Setup.app/Setup',
+                    'Applications/Maps.app/Maps', 'Applications/MapsLike.app/x',
                     'System/Library/CoreImage/PortraitFilters.cifilter/Info.plist',
                     'System/Library/PrivateFrameworks/CameraEffectsKit.framework/Info.plist',
                     'System/Library/Fonts/Core/SFUI.ttf', 'usr/lib/dyld'):
@@ -296,6 +297,58 @@ class AeaMetadata(unittest.TestCase):
         with self.assertRaises(self.aea.urllib.error.HTTPError):
             handler.redirect_request(request, None, 302, 'Found', {}, 'http://example.com/key.pem')
         self.assertIsNotNone(handler.redirect_request(request, None, 302, 'Found', {}, 'https://example.com/k.pem'))
+
+
+class PlainArm64AndIpad(unittest.TestCase):
+    """Plain arm64 (e.g. iPad7,11 / iPadOS 18.7.12 22H390) helpers in ramdisk-root.py, mkimage26.py, and mkidentity.py."""
+
+    def test_ramdisk_root_distinguishes_plain_arm64_from_arm64e(self):
+        ramdisk_root = load('ramdisk-root')
+        self.assertFalse(ramdisk_root.is_arm64e_data(struct.pack('<III', 0xfeedfacf, *ARM64) + bytes(64)))
+        self.assertTrue(ramdisk_root.is_arm64e_data(struct.pack('<III', 0xfeedfacf, *ARM64E) + bytes(64)))
+        self.assertTrue(ramdisk_root.is_arm64e_data(struct.pack('<III', 0xfeedfacf, 0x0100000c, 0x80000002) + bytes(64)))
+        fat_plain = struct.pack('>II', 0xcafebabe, 1) + struct.pack('>ii', *ARM64) + bytes(64)
+        fat_mixed = struct.pack('>II', 0xcafebabe, 2) + struct.pack('>ii', *ARM64) + bytes(12) + struct.pack('>ii', *ARM64E) + bytes(64)
+        self.assertFalse(ramdisk_root.is_arm64e_data(fat_plain))
+        self.assertTrue(ramdisk_root.is_arm64e_data(fat_mixed))
+
+    def test_mkimage26_default_wallpaper_falls_back_to_ipad_plist(self):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        wp = d / 'Library/Wallpaper/DefaultWallpapers~ipad.plist'
+        wp.parent.mkdir(parents=True)
+        with open(wp, 'wb') as f:
+            plistlib.dump({'default': {'wallpaperIdentifier': 'old', 'collectionIdentifier': 'old'}}, f)
+        saved_work = mkimage26.WORK
+        mkimage26.WORK = str(d)
+        try:
+            with mock.patch.dict(os.environ, {'WALLPAPER': 'blue'}):
+                mkimage26.default_wallpaper()
+        finally:
+            mkimage26.WORK = saved_work
+        with open(wp, 'rb') as f:
+            updated = plistlib.load(f)
+        self.assertEqual(updated['default']['wallpaperIdentifier'], mkimage26.wallpaper_identifier('blue'))
+        self.assertEqual(updated['default']['collectionIdentifier'], mkimage26.STRIPE_COLLECTION)
+
+    def test_mkidentity_resolves_zero_subtype_ipad_screen(self):
+        spec = importlib.util.spec_from_file_location('mkidentity', ROOT / 'arch/arm64/boot/mkidentity.py')
+        mkidentity = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mkidentity)
+        product = [
+            ('artwork-device-subtype', struct.pack('<I', 0)),
+            ('artwork-scale-factor', struct.pack('<I', 2)),
+            ('artwork-device-idiom', b'pad\0'),
+            ('product-name', b'iPad (7th generation)\0'),
+        ]
+        self.assertEqual(mkidentity.screen(product), (1620, 2160, 2))
+        other_pad = [
+            ('artwork-device-subtype', struct.pack('<I', 0)),
+            ('artwork-scale-factor', struct.pack('<I', 2)),
+            ('artwork-device-idiom', b'pad\0'),
+            ('product-name', b'iPad (unknown)\0'),
+        ]
+        self.assertEqual(mkidentity.screen(other_pad), (1536, 2048, 2))
 
 
 if __name__ == '__main__':

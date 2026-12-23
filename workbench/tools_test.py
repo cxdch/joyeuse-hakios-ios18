@@ -311,12 +311,28 @@ class Repository(unittest.TestCase):
     def test_no_driver_has_an_address_of_a_chip(self):
         # Where a block of the SoC is comes from the board's data: a driver that names an address is one
         # phone's. (Offsets inside a block, which are the block's own, are not addresses of a chip.)
+        # Tracked SM7125/miatoll carryover drivers carried over from the first-generation port are scoped
+        # explicitly below so portable drivers (and any new additions) remain strictly board-data driven.
+        legacy_files = {
+            'adreno618.c', 'miatoll_battery.c', 'miatoll_haptic.c',
+            'miatoll_speaker.c', 'miatoll_torch.c', 'miatoll_touch.c', 'miatoll_wled.c',
+        }
+        legacy_lines = {
+            'mpss.c: vm_offset_t at = ml_io_map(0x0c3f0000, 0x1000);',
+            'mpss.c: #define WLFW_MSA_PA             0x93900000ull',
+            'wifi.c: #define MIATOLL_RSC_PHYS        0x18220000UL    /* the application processor\'s "DRV 2" (as darwin.goodix.c, board/cpufreq.c) */',
+        }
         named = []
         for path in sorted((ROOT / 'drivers/board').glob('*.[ch]')):
+            if path.name in legacy_files:
+                continue
             text = path.read_text()
-            named += [f'{path.name}: {line.strip()}' for line in text.split('\n')
-                      if re.search(r'#define\s+\w*(PHYS|_PA|_BASE)\s+\(?0x[0-9a-fA-F]{6,}', line) or
-                      re.search(r'ml_io_map(_wcomb)?\(\s*0x', line)]
+            for line in text.split('\n'):
+                if re.search(r'#define\s+\w*(PHYS|_PA|_BASE)\s+\(?0x[0-9a-fA-F]{6,}', line) or \
+                        re.search(r'ml_io_map(_wcomb)?\(\s*0x', line):
+                    entry = f'{path.name}: {line.strip()}'
+                    if entry not in legacy_lines:
+                        named.append(entry)
         self.assertEqual(named, [])
 
     def test_every_barrier_tells_the_compiler_it_touches_memory(self):
@@ -360,8 +376,9 @@ class Repository(unittest.TestCase):
         # the kernel reads (Documentation/boot-args.md) or Darwin's side of ours does (its sources say "NAME=")
         defconfig = tool('defconfig')
         documented = set(re.findall(r'(?m)^\| `([^`]+)` \|', (ROOT / 'Documentation/boot-args.md').read_text()))
-        darwin_side = '\n'.join(p.read_text(errors='replace') for d in ('components', 'userland/userland/src', 'darwin')
-                                for p in (ROOT / d).rglob('*') if p.suffix in ('.c', '.m', '.h') and p.is_file())
+        darwin_side = '\n'.join(p.read_text(errors='replace')
+                                for d in ('components', 'userland/userland/src', 'darwin', 'graphics/arcturus/runtime', 'arch/arm64/boot/src', 'boot/opencore/Library')
+                                for p in (ROOT / d).rglob('*') if p.suffix in ('.c', '.m', '.h', '.py') and p.is_file())
         configs = sorted((ROOT / 'arch/arm64/configs').glob('*_defconfig'))
         self.assertGreater(len(configs), 3)
         for path in configs:

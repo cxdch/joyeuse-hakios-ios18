@@ -1,15 +1,17 @@
 #!/bin/bash
-# libdarwin-gl.dylib for iOS/iPadOS 18.7.x out of userland/userland/src/eagl.c, over Mesa 25.0.7 (out-$ARCH/libOSMesa.8.dylib.in)
+# libdarwin-gl.dylib for iOS/iPadOS 18.7.x out of userland/userland/src/eagl.c, over Mesa 25.0.7 (out-$ARCH/libOSMesa.8.dylib.in).
+# Environment: GLES_WORK (default: <repo>/../gles), DARWIN_ARCH (auto-detected via env.sh).
 set -euo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO=$(cd "$HERE/../.." && pwd)
 # shellcheck source=../../darwin/userland/env.sh
 source "$REPO/darwin/userland/env.sh"
-W=${GLES_WORK:-$HOME/hakios/gles}
+W=${GLES_WORK:-$(cd "$REPO/.." && pwd)/gles}
 ARCH=${DARWIN_ARCH:-arm64e}
 U="$REPO/userland/userland"
 O="$W/out18-$ARCH"
 MESA_OUT="$W/out-$ARCH"
+[ -f "$MESA_OUT/libOSMesa.8.dylib.in" ] || { echo "shim18.sh: no $MESA_OUT/libOSMesa.8.dylib.in (run graphics/adreno618/mesa.sh first)" >&2; exit 1; }
 mkdir -p "$O/obj"
 cd "$W"
 CF="-O2 -fvisibility=hidden -I$U/src -I$O/obj -Wall -Wno-deprecated-declarations -Wno-unused-function -Wno-format-truncation"

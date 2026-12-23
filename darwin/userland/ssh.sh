@@ -1,5 +1,5 @@
 #!/bin/bash
-# A way in over Wi-Fi to a running iOS 26/27: an SSH server and a shell, arm64e, into $OBJ (darwin/userland/env.sh),
+# A way in over Wi-Fi to a running iOS/iPadOS 18/26/27: an SSH server and a shell (arm64/arm64e), into $OBJ (darwin/userland/env.sh),
 # for root26-darwin.sh to put into the small image as /darwin/bin/dropbear, /darwin/bin/scp and /darwin/bin/sh.
 # rc.jobs.ssh starts the server once the phone has an address. With it a question to the running system is a
 # command over the network instead of a new image and a boot.
@@ -68,12 +68,12 @@ EOF
 	mkdir -p host phone
 	cp localoptions.h phone/
 	(cd host && ../configure --disable-zlib --disable-pam --disable-syslog > ../host.log 2>&1 &&
-		make -s PROGRAMS=dropbearconvert -j"$(nproc)" >> ../host.log 2>&1) || { tail -20 host.log >&2; exit 1; }
+		make -s PROGRAMS=dropbearconvert -j"${JOBS:-$(nproc)}" >> ../host.log 2>&1) || { tail -20 host.log >&2; exit 1; }
 	# (libtomcrypt is an archive: llvm-ar in Darwin's format, with a symbol table ld64 reads -- GNU ar's it does not)
 	(cd phone && CC="$CROSS" CFLAGS=-O2 AR="llvm-ar --format=darwin" RANLIB="llvm-ranlib" ../configure --host=aarch64-apple-darwin --enable-bundled-libtom --disable-zlib \
 		--disable-pam --disable-harden --disable-lastlog --disable-utmp --disable-utmpx --disable-wtmp --disable-wtmpx \
 		--disable-loginfunc --disable-pututline --disable-pututxline > ../phone.log 2>&1 &&
-		make -s PROGRAMS="dropbear scp" -j"$(nproc)" >> ../phone.log 2>&1) || { tail -20 phone.log >&2; exit 1; }
+		make -s PROGRAMS="dropbear scp" -j"${JOBS:-$(nproc)}" >> ../phone.log 2>&1) || { tail -20 phone.log >&2; exit 1; }
 )
 for p in dropbear scp; do
 	pac_strip "$W/dropbear/phone/$p" "$OBJ/$p"

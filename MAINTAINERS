@@ -28,6 +28,7 @@ AUDIO
 F:	drivers/board/audio.c
 F:	drivers/board/sound.c
 F:	drivers/board/speaker.c
+F:	drivers/board/miatoll_speaker.c
 F:	drivers/board/mic.c
 F:	drivers/board/guard.c
 F:	drivers/board/adsp.c
@@ -47,6 +48,7 @@ K:	speaker-aw88261, mic-wcd938x, adsp; sound=, adsp=
 BACKLIGHT AND BRIGHTNESS
 F:	drivers/board/backlight.c
 F:	drivers/board/backlight_core.h
+F:	drivers/board/miatoll_wled.c
 F:	components/brightness/
 T:	workbench/backlight_driver_test.c
 T:	workbench/backlight_test.c
@@ -58,6 +60,7 @@ BATTERY
 F:	drivers/board/battery.c
 F:	drivers/board/battery_core.h
 F:	drivers/board/plug_watch_core.h
+F:	drivers/board/miatoll_battery.c
 F:	drivers/iokit/BoardBattery.cpp
 T:	workbench/battery_driver_test.c
 T:	workbench/plug_watch_test.c
@@ -92,6 +95,7 @@ F:	tools/device.py
 F:	tools/qupclocks.py
 F:	drivers/board/board.c
 F:	drivers/board/board.h
+F:	drivers/board/miatoll.h
 F:	drivers/board/soc.c
 F:	drivers/board/drivers.c
 F:	samples/device-repo/
@@ -103,6 +107,7 @@ T:	workbench/porting_test.sh
 T:	workbench/qupclocks_test.py
 D:	Documentation/porting.md
 D:	Documentation/features.md
+D:	Documentation/joyeuse-ipados18.md
 D:	arch/arm64/boot/dts/README.md
 
 BUTTONS AND INPUT
@@ -119,6 +124,7 @@ K:	buttons-pmic; buttons=
 CAMERA AND FLASHLIGHT
 F:	drivers/board/camera.c
 F:	drivers/board/torch.c
+F:	drivers/board/miatoll_torch.c
 F:	components/camera/
 F:	include/board/camera.h
 T:	workbench/camera_device_test.c
@@ -170,27 +176,35 @@ D:	Documentation/boot-args.md
 GPU AND METAL
 F:	drivers/board/adreno.c
 F:	drivers/board/adreno_profile.h
+F:	drivers/board/adreno618.c
+F:	drivers/board/adreno618.h
 F:	drivers/board/gen8_regs.h
 F:	drivers/iokit/BoardGPU.cpp
 F:	drivers/iokit/MiniIOSurface.cpp
 F:	drivers/iokit/MiniIOSurface.h
 F:	drivers/iokit/MiniIOMobileFramebuffer.cpp
-F:	components/metal/
+F:	graphics/arcturus/
+F:	graphics/adreno618/
 T:	workbench/adreno_driver_test.c
 T:	workbench/board_test.c
-T:	components/metal/plugin/Makefile (make -C components/metal/plugin test)
+T:	graphics/arcturus/Makefile (make -C graphics/arcturus test)
 D:	Documentation/metal-glass.md
 D:	Documentation/metal-plugin.md
-K:	gpu-a660; gpu=, metal=
+D:	graphics/arcturus/README.md
+D:	graphics/adreno618/README.md
+K:	gpu-a660; gpu=, a618=, metal=
 
 HAPTICS
 F:	drivers/board/haptic.c
+F:	drivers/board/miatoll_haptic.c
 F:	drivers/iokit/BoardHaptics.cpp
 T:	workbench/haptic_driver_test.c
-K:	haptic-aw86927; haptic=
+K:	haptic-aw86927; haptic=, aw8624=
 
 IMAGES
 F:	tools/image.py
+F:	tools/opencore.sh
+F:	tools/package.py
 F:	arch/arm64/boot/mkboot.py
 F:	arch/arm64/boot/mkpayload.py
 F:	arch/arm64/boot/mkidentity.py
@@ -448,6 +462,7 @@ F:	drivers/board/fts_protocol.h
 F:	drivers/board/ft5x06.c
 F:	drivers/board/ft5x06_report.h
 F:	drivers/board/synaptics_report.h
+F:	drivers/board/miatoll_touch.c
 T:	workbench/touch_goodix_wiring_test.c
 T:	workbench/touch_goodix_poll_test.c
 T:	workbench/touch_reports_test.c
@@ -457,7 +472,7 @@ T:	workbench/touch_fts_reports_test.c
 T:	workbench/touch_fts_thread_test.c
 T:	workbench/touch_ft5x06_test.c
 T:	workbench/synaptics_report_test.c
-K:	touch-goodix, touch-ft3658u, touch-ft5x06, touch-synaptics; touchscreen=
+K:	touch-goodix, touch-ft3658u, touch-ft5x06, touch-synaptics; touchscreen=, ft8756=, nt36675=
 
 WI-FI AND THE NETWORK
 F:	drivers/board/wifi.c
@@ -471,9 +486,12 @@ F:	drivers/iokit/MiniIONetworkStack.cpp
 F:	include/board/lx.h
 F:	include/board/net.h
 F:	include/board/sta.h
+F:	kernel/lx/build-ath10k.sh
 F:	kernel/lx/src/lx_80211.c
 F:	kernel/lx/src/lx_wpa.c
 F:	kernel/lx/src/lx_wpa.h
+F:	kernel/lx/src10/
+F:	tools/mk-wlfw.sh
 T:	workbench/wifi_driver_test.c
 T:	workbench/apple80211_test.c
 T:	workbench/station_test.c

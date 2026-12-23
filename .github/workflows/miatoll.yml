@@ -6,7 +6,7 @@ name: miatoll
 on:
   workflow_dispatch:
   push:
-    branches: [ios18-miatoll]
+    branches: [main, ios18-miatoll]
     paths: ['arch/**', 'drivers/**', 'fs/**', 'crypto/**', 'security/**', 'include/**', 'init/**', 'lib/**', 'kernel/**', 'tools/**', 'build.config.*', '.github/workflows/miatoll.yml']
 
 permissions:

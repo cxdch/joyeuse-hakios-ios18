@@ -10,5 +10,5 @@ export IOS=${IOS:-$(cd "$DARWIN_TREE/.." && pwd)/ios27}
 # the wallpaper a new device is given (darwin/tools/mkimage26.py, components/wallpaper): one of the Stripe
 # collection, which CoreAnimation draws without Metal -- green, yellow, orange, red, purple, blue or black
 export WALLPAPER=${WALLPAPER:-yellow}
-# METAL=1: the image has what the Metal device needs (components/metal); left unset, it has not
+# METAL=1: the image has what the Metal device needs (graphics/arcturus); left unset, it has not
 export METAL=${METAL:-}

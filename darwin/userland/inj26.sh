@@ -1,7 +1,7 @@
 #!/bin/bash
-# Our libraries for iOS 26/27, arm64e, into $OBJ (darwin/userland/env.sh): the ones the kernel inserts into
+# Our libraries for iOS/iPadOS 18/26/27, arm64 or arm64e, into $OBJ (darwin/userland/env.sh): the ones the kernel inserts into
 # a few processes (etc/inject.conf of the small image), and the audio server's output device.
-# BUILD: the iOS build they are for (22H352 = 18.7.8, 23G90 = 26.6.2, 24B119 = 27.2); default: the unpacked IPSW's.
+# BUILD: the OS build they are for (22H352 = 18.7.8, 22H390 = iPadOS 18.7.12 arm64, 23G90 = 26.6.2, 24B119 = 27.2); default: the unpacked IPSW's.
 set -e
 RN=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=env.sh
