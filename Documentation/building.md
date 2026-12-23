@@ -128,9 +128,9 @@ Requirements:
   XNU_CLANG_DIR=/usr/lib/llvm-20/bin DARWIN_SDK=$PWD/../sdks/iPhoneOS16.5.sdk kernel/build.sh
   ```
 
-The kernel is built with a table of the boards whose device packages are present. The repository
-describes no phone but the emulator (and, on this branch, `arch/arm64/boot/dts/redmi-note-10-je`), so bring the
-phone's package in first:
+The kernel is built with a table of the boards whose device packages are present. Alongside the emulator
+(`qemu-virt`), this branch includes `arch/arm64/boot/dts/miatoll` (SM7125) and `arch/arm64/boot/dts/redmi-note-10-je`
+(SM4350); for another phone, bring its package in first:
 
 ```sh
 tools/device.py available   # the packages the devices branch has
@@ -139,8 +139,9 @@ tools/device.py add --from https://git.example/you/my-phone.git   # a phone kept
 ```
 
 Packages elsewhere are found through the environment variable `DARWIN_DEVICES` (directories, written
-like `PATH`). A kernel built with no package knows only the emulator's board (`qemu-virt`): on a phone
-it finds no row for itself and starts no driver of a phone.
+like `PATH`), which takes precedence over built-in packages of the same name so phone-specific `storage { }`
+overlays can be kept outside git. A kernel built with no phone package knows only the emulator's board (`qemu-virt`):
+on a phone it finds no row for itself and starts no driver of a phone.
 
 ```sh
 kernel/build.sh             # or: kernel/build.sh -j12
@@ -206,14 +207,14 @@ A file that `pacstrip` refuses stops the build (`pac_strip` in `darwin/userland/
 
 ## Wi-Fi
 
-The radio's driver is Linux's ath11k, compiled unmodified on a layer of ours (`kernel/lx/`) into one
-object that `kernel/build.sh` links into the kernel when it is there. Without it the kernel has no
-radio, and `wifi=1` says so in its log.
+The radio's driver is Linux's `ath11k` (WCN6750) or `ath10k` (WCN3990 on `miatoll`), compiled unmodified on a layer
+of ours (`kernel/lx/`) into one object that `kernel/build.sh` links into the kernel when it is there. Without it the
+kernel has no radio, and `wifi=1` says so in its log.
 
 ```sh
-kernel/build.sh             # once first: the tree and the kernel's headers the object is built against
-kernel/lx/build.sh          # fetches Linux 7.0.14's ath11k and FreeBSD 15.1's LinuxKPI (150 and 253 MB, kept)
-kernel/build.sh             # now with the Wi-Fi driver: "... bytes), with the Wi-Fi driver"
+kernel/build.sh                 # once first: the tree and the kernel's headers the object is built against
+kernel/lx/build.sh              # ath11k (WCN6750), or: JOBS=1 bash kernel/lx/build-ath10k.sh for WCN3990 (miatoll)
+kernel/build.sh                 # now with the Wi-Fi driver: "... bytes), with the Wi-Fi driver"
 ```
 
 The object and the archives are in `$XNUDEPS/build/ath11k`, beside the kernel's tree. The phone's own

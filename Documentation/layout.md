@@ -8,7 +8,9 @@ at their paths in the tree for the host's tests.
 | Directory | In the kernel's tree | What |
 | --- | --- | --- |
 | `arch/arm64/boot/` | | The loader: the UEFI application that starts the kernel, and the tools that pack its payload and the phone's boot image; `uefi/`, the changes every UEFI port needs. |
-| `arch/arm64/boot/dts/` | | The boards: a `board.dts` and its `soc.dtsi` each, the emulator's and the template here, a phone's brought in from the `devices` branch (`tools/device.py add NAME`). `devices/` at the top, where they were, is still looked in. |
+| `arch/arm64/boot/dts/` | | The boards: a `board.dts` and its `soc.dtsi` each (`qemu-virt`, `_template`, `miatoll`, `redmi-note-10-je` here; other phones brought in via `tools/device.py add NAME` or overridden via `DARWIN_DEVICES`). |
+| `boot/opencore/` | | Embedded Darwin OpenCore & OpenDuet UEFI boot kit ([README](../boot/opencore/README.md)). |
+| `device/` | | Declarative device and SoC product manifests (`device/common/`, `device/qcom/`, `device/xiaomi/`). |
 | `arch/arm64/kernel/` | `osfmk/arm64/` | The other processors through PSCI, the GICv3, idle times, the arm64e instructions an ARMv8.2 core lacks, the way back to the loader, the profiler. |
 | `arch/arm64/include/pexpert/` | `pexpert/pexpert/arm64/` | The machine's header (`BCM2837.h`). |
 | `arch/arm64/configs/` | `xnu/`: `config/` | `*_defconfig`: the boot arguments of each kind of run (`tools/defconfig.py`; `./bench` with `BENCH_DEFCONFIG`, `tools/qemu-kernel.sh --defconfig`). `xnu/`: the kernel's build configuration. |
@@ -21,7 +23,8 @@ at their paths in the tree for the host's tests.
 | `kernel/overlay/` | the same paths | The two files that belong to none of those. |
 | `init/` | | The first programs Darwin runs: `stage0`, `init` (process 1 until Apple's launchd), `var_store`. |
 | `lib/libmini/` | | The small C library they are linked with. |
-| `components/` | | The parts that make a subsystem of Darwin work, a directory each: `metal` (with the second device in `metal/plugin`), `apple-id`, `sep`, `camera`, `audio`, `brightness`, `wallpaper`, `statusbar`, `tweaks`; `upstream.dts`, everything taken from elsewhere. |
+| `graphics/` | | Userspace GPU stacks: `graphics/arcturus/` (**Arcturus Engine** Metal driver & AIR→NIR→ir3 compiler for A635 and Adreno 618 `A618=1`) and `graphics/adreno618/` (Adreno 618 OpenGL ES 3.2 Mesa 25.0.7 fallback). |
+| `components/` | | The parts that make a subsystem of Darwin work, a directory each: `apple-id`, `audio`, `brightness`, `camera`, `icons`, `island`, `location`, `sep`, `statusbar`, `tweaks`, `wallpaper`; `upstream.dts`, everything taken from elsewhere. |
 | `build.config.*` | | What a build is: `common`, `arm64` and `arm64.llvm` (the kernel), `loader`, `qemu` (the emulator), `darwin27` (the images), `bench` (a run on the phone), `release` (the sources published). |
 | `bench` | | The phone on the bench: the resident loader, the images, a run, its log. |
 | `kernel/` | | Apple's release as it is pinned (`UPSTREAM`), the topic patches to its files (`patches/`), the two files of ours that belong nowhere else (`overlay/`), and the tools that assemble, export, check and build the tree (`assemble.sh`, `export.sh`, `verify.sh`, `syntax-check.sh`, `build.sh`). [kernel/README.md](../kernel/README.md). |

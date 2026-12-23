@@ -8,9 +8,9 @@
   licence (`LICENSES/other/APSL-2.0`). So do `arch/arm64/boot/` and `kernel/deps/`, which were HackiOS's `xnuloader/` and
   `xnu-deps/`.
 - `components/`: each file keeps the licence of where it came from. What came from `userland/` and `darwin/`
-  (the Metal device and its compiler's tests, the camera's capture device, the audio plug-in, the libraries put
-  into Darwin's programs) keeps HackiOS's, as above; `components/metal/plugin/` (hakios-metal) and the files with an
-  `SPDX-License-Identifier` say their own.
+  (the camera's capture device, the audio plug-in, the libraries put into Darwin's programs) keeps HackiOS's, as above;
+  files with an `SPDX-License-Identifier` say their own.
+- `graphics/arcturus/` (Arcturus Engine Metal driver and compiler glue) and `graphics/adreno618/` (Adreno 618 OpenGL ES build glue): MIT (`graphics/arcturus/LICENSE`, `graphics/arcturus/NOTICE`, and `LICENSES/preferred/MIT`).
 - `tools/`, `workbench/`, `arch/arm64/boot/dts/`, `bench`, `build.config.*` of this repository and the documentation written
   for it: MIT (`LICENSES/preferred/MIT`).
 
@@ -23,10 +23,9 @@
 
 Our drivers (`bsd/dev/board/*.c`, `BoardGPU.cpp`, ...) name the Linux drivers whose register layouts and bring-up
 order they follow (msm/adreno, qcom clocks and PHYs, cs35l41, spi-geni, ...). They are written for xnu, not copied.
-The optional Wi-Fi build script (`kernel/lx/build.sh`) fetches Linux's ath11k
-(BSD-3-Clause-Clear, with an ISC header) and FreeBSD's LinuxKPI headers (BSD-2-Clause).
-Those fetched sources are not in this repository. The current Renoir configuration does not link
-an external Wi-Fi object.
+The optional Wi-Fi build scripts (`kernel/lx/build.sh` and `kernel/lx/build-ath10k.sh`) fetch Linux's ath11k / ath10k
+(BSD-3-Clause-Clear / ISC) and FreeBSD's LinuxKPI headers (BSD-2-Clause).
+Those fetched sources are not in this repository.
 
 The Bluetooth controller's firmware is sent as Linux's Qualcomm Bluetooth driver (btqca.c) sends it (the files' TLV and ELF
 forms, the segments of the vendor command 0xfc00, which answers a download mode leaves out): `board/bt_qca.h` is written

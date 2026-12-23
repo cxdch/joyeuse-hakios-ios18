@@ -2,13 +2,15 @@
 
 | Document | What it answers |
 | --- | --- |
+| [joyeuse-ipados18.md](joyeuse-ipados18.md) | Complete guide to the **iPadOS 18.7.12 (`22H390`, `iPad7,11`, plain `arm64`) + Arcturus Engine Metal (`A618=1`)** port on Xiaomi Redmi Note 9 Pro (`joyeuse` / `miatoll`): verified hardware, reproducible builds, UFS flashing, boot commands, and troubleshooting. |
 | [sapd](../tools/sapd/README.md) | What the on-device SAP signer is for, where its parts come from, how to build it on Linux, put it into the phone's images and check that it works; the App Store catalog's settings. |
 | [layout.md](layout.md) | Where everything is: each directory, and which directory of the kernel's tree it is. |
 | [architecture.md](architecture.md) | How the boot chain, the kernel, the loader and Darwin user space fit together; what is data, what is a driver, what is the same for every device; what is not in the repository. |
 | [porting.md](porting.md) | How to bring the project up on another Qualcomm phone, step by step. |
 | [porting-checklist.md](porting-checklist.md) | The same on one page: each step's command and what "done" looks like, from the device tree to the first boot. |
 | [building.md](building.md) | What each build needs and produces; what has been verified and where. |
-| [images.md](images.md) | One image for a phone: the loader, the kernel and the boot arguments in one file, booted with one command, kept in the phone's own repository; which iPhone Darwin is told it is, without Apple's data in it. |
+| [images.md](images.md) | One image for a phone: the loader, the kernel and the boot arguments in one file, booted with one command, kept in the phone's own repository; which iPhone/iPad Darwin is told it is, without Apple's data in it. |
+| [opencore.md](opencore.md) | Embedded Darwin OpenCore & OpenDuet UEFI boot kit overview and usage. |
 | [qemu.md](qemu.md) | The kernel in QEMU: booted as a phone boots it, its own root and shell; the network, a second disk, sound, input, processes, threads; what `make qemu` holds. |
 | [whats-new.ru.md](whats-new.ru.md) | In Russian: what changed in the last days, in a page, each with its document. |
 | [phone-test.ru.md](phone-test.ru.md) | In Russian: a day with the phone -- the runs in order, what each must say, Bluetooth step by step, what to send back. |
@@ -20,27 +22,34 @@
 | [kconfig.md](kconfig.md) | The kernel's configuration as Linux keeps it: which drivers a kernel starts, the Kconfig files, the fragments, `kconfig.h`, the headers user space shares. |
 | [features.md](features.md) | Every feature a board can list: the sections and keys it needs first, and what starts it. |
 | [writing-a-driver.md](writing-a-driver.md) | How a driver is written here: the rules and why, what a driver has at hand, the steps, with an example driver and its test that `make check` builds and runs. |
-| [boot-args.md](boot-args.md) | Every boot argument the kernel reads. Generated from the sources. |
+| [boot-args.md](boot-args.md) | Every boot argument the kernel reads. Generated from the sources (`make docs`). |
 | [backlight.md](backlight.md) | Brightness and Auto-Brightness: design, boot arguments, sysctls, testing. |
 | [bluetooth.md](bluetooth.md) | Bluetooth for Darwin: how the controller reaches bluetoothd, the levels, the board's keys, the firmware, what is answered in the kernel, what the log says. |
 | [thermal.md](thermal.md) | The thermal limiter: what it does at which temperature, tuning, testing. |
-| [metal-glass.md](metal-glass.md) | What exists for Metal on the Adreno, and the steps to Liquid Glass on Darwin 27. |
+| [metal-plugin.md](metal-plugin.md) | The Arcturus Engine Metal driver and CoreAnimation plug-in on Adreno GPUs: architecture, building, profiling, and tuning. |
+| [metal-glass.md](metal-glass.md) | Historical lab notebook for the first-generation Metal bring-up and AIR-to-NIR shader sweeps on Darwin 27. |
 | [darwin26-boot.md](darwin26-boot.md) | The lab notebook: how Darwin 26 and 27 were brought to the home screen on Renoir, the build and boot commands, measurements. |
 | [ram-budget.md](ram-budget.md) | Fitting the Darwin system image into the phone's RAM. |
 | [troubleshooting.md](troubleshooting.md) | What a message or a symptom means and what to do: the tools, the builds, the kernel's log at boot, each driver, the checks. |
 | [glossary.md](glossary.md) | The words of three worlds, one line each: this project's, Qualcomm's and Android's, Apple's. |
 | [migrating.md](migrating.md) | For existing branches and patches: where everything went, and how to carry work over. |
 
-Next to the code:
+## Next to the code
 
-| Document | |
+| Document | Contents |
 | --- | --- |
+| [../arch/arm64/boot/dts/miatoll/README.md](../arch/arm64/boot/dts/miatoll/README.md) | `miatoll` (`joyeuse`, SM7125) board package notes and verified OS status. |
 | [../arch/arm64/boot/dts/README.md](../arch/arm64/boot/dts/README.md) | Device packages, the board and SoC files. |
+| [../graphics/arcturus/README.md](../graphics/arcturus/README.md) | Arcturus Engine Metal GPU driver (Adreno 642L/A635 & Adreno 618 `A618=1`), compiler, and tests. |
+| [../graphics/adreno618/README.md](../graphics/adreno618/README.md) | Adreno 618 OpenGL ES 3.2 fallback (`libOSMesa.8.dylib` + `libdarwin-gl.dylib`). |
+| [../device/README.md](../device/README.md) | Declarative device and SoC product manifests. |
+| [../boot/opencore/README.md](../boot/opencore/README.md) | Embedded Darwin OpenCore & OpenDuet boot kit. |
 | [../workbench/README.md](../workbench/README.md) | What is tested without a phone, and how a driver runs without a kernel. |
 | [../tools/README.md](../tools/README.md) | The tools, one line each. |
+| [../scripts/README.md](../scripts/README.md) | The scripts run by hand, one line each. |
 | [../kernel/README.md](../kernel/README.md) | How the kernel's sources are kept and worked on. |
 | [../kernel/patches/README.md](../kernel/patches/README.md) | What each patch changes in Apple's files. |
-| [../arch/arm64/boot/README.md](../arch/arm64/boot/README.md) | The loader. |
+| [../arch/arm64/boot/README.md](../arch/arm64/boot/README.md) | The UEFI loader. |
 | [../darwin/README.md](../darwin/README.md) | What Darwin's user space needs: each library and tool, and what each needs. |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | Where a change goes, and the rules. |
 | [../components/upstream.dts](../components/upstream.dts) | Everything taken from elsewhere, at the exact version, with its licence. |

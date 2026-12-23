@@ -6,8 +6,8 @@ with its command and what "done" looks like, are also on one page: [porting-chec
 
 A realistic target is a Qualcomm phone with an unlockable bootloader and a UEFI port in
 [Mu-Silicium](https://github.com/Project-Silicium/Mu-Silicium). A phone on a SoC that is already
-described (a package with its `soc.dtsi`: SM7325 and SM7350 on the `devices` branch, SM4350 in
-`arch/arm64/boot/dts/redmi-note-10-je` here) needs the least; a new SoC is one more file in the package.
+described (a package with its `soc.dtsi`: SM7325 and SM7350 on the `devices` branch, SM7125 in
+`arch/arm64/boot/dts/miatoll` and SM4350 in `arch/arm64/boot/dts/redmi-note-10-je` here) needs the least; a new SoC is one more file in the package.
 `tools/device.py available` lists the packages of the `devices` branch with their SoCs.
 
 Nothing in this procedure writes to the phone's storage. The UEFI is started with `fastboot boot`,

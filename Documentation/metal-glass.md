@@ -1,4 +1,6 @@
-# Metal for Liquid Glass on Renoir (Darwin 27): state and plan
+# Metal for Liquid Glass on Renoir (Darwin 27): historical bring-up notebook
+
+> **Historical note:** This lab notebook records the November 2026 first-generation Gallium/softpipe Metal bring-up and AIR-to-NIR shader sweeps (since superseded by **Arcturus Engine** in `graphics/arcturus/`). For the current Metal driver, see [metal-plugin.md](metal-plugin.md), [graphics/arcturus/README.md](../graphics/arcturus/README.md), and [joyeuse-ipados18.md](joyeuse-ipados18.md).
 
 Liquid Glass, CASDF shapes and the large lock-screen clock are drawn by CoreAnimation's **Metal** renderer, in
 backboardd. Darwin 27 has no OpenGL renderer left, and its software renderer skips these effects. That is why the
@@ -42,6 +44,7 @@ week before these were 20 frames a second everywhere and 31–36 ms for the home
 
 ## The pieces
 
+<!-- paths of the old layout -->
 | Piece | Where | What it does |
 | --- | --- | --- |
 | Adreno 642 bring-up, Renoir profile (chip 0x06060010, 285–490 MHz, zap shader via TrustZone) | `drivers/board/adreno.c`; the profile is `gpu { }` of the renoir package's board file (`renoir/board.dts` on the `devices` branch) | `gpu=1` started it on 2026-11-07: GPU clock measured at 490,001,684 Hz |
@@ -523,3 +526,4 @@ one under QEMU, on softpipe, which is the phone's path with the CPU in place of 
    `sample_every=10` with `userland/tools/samples.py --profile` says where a process spends its time in it.
 4. Before that, on the build machine, what the phone's compiler makes of a library: `components/metal/tools/air/ir3sweep.sh`
    (and `-p` for a vertex and fragment pair), and `components/metal/tools/air/memcheck.sh` for the same under memcheck.
+<!-- end -->

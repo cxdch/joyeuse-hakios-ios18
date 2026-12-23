@@ -1,103 +1,147 @@
-# HackiOS-XNU kernel
+# HackiOS for Redmi Note 9 Pro (`joyeuse` / `miatoll`) — iPadOS 18.7.12
 
-Apple's XNU kernel (`xnu-12377.121.6`, Darwin 26 and 27) made to boot on Qualcomm phones and in QEMU.
-On top of Apple's release there is a loader, drivers, and replacements for Apple's closed parts.
+Port of **iPadOS 18.7.12 (`22H390`, `iPad7,11`, plain `arm64`)** to **Xiaomi Redmi Note 9 Pro (`joyeuse` / `miatoll`, Qualcomm SM7125 Snapdragon 720G, Adreno 618, 6 GB RAM, 128 GB UFS)** built on **HackiOS** (`xnu-12377.121.6`, Darwin 18, 26, and 27).
 
-No Apple files are in this repository: no firmware, no IPSW, no system images, no screenshots. You make them on
-your own machine from files you have.
+On top of Apple's open-source XNU release, this repository provides the UEFI loader (`arch/arm64/boot/`), hardware drivers (`drivers/`), APFS and RAM filesystems (`fs/`), the **Arcturus Engine** Metal GPU stack (`graphics/arcturus/`), the Adreno 618 OpenGL ES fallback (`graphics/adreno618/`), and user-space runtime shims (`darwin/`, `components/`, `userland/`).
 
-Documentation in Simplified Chinese: [中文](Documentation/README.md#中文).
+> **No Apple or vendor files are in this repository:** no IPSW, no dyld shared cache, no Qualcomm firmware, no device backups, and no phone-specific GPT GUIDs. Everything proprietary is unpacked or pulled on your own machine and verified excluded by `tools/check-publishable.sh`.
+
+- **Full port & build guide:** [Documentation/joyeuse-ipados18.md](Documentation/joyeuse-ipados18.md)
+- **Board package notes (`miatoll`):** [arch/arm64/boot/dts/miatoll/README.md](arch/arm64/boot/dts/miatoll/README.md)
+- **All documentation:** [Documentation/README.md](Documentation/README.md) ([中文](Documentation/README.md#中文))
+
+---
 
 ## Status
 
-| What | State |
+"Seen on a phone", "runs in QEMU", and "passes the host tests" are kept strictly separate here.
+
+### Verified on Hardware (`joyeuse` — iPadOS 18.7.12 `22H390`, plain `arm64`)
+
+| Subsystem | Boot-arg(s) | State on `joyeuse` |
+| --- | --- | --- |
+| **UEFI & `xnuloader`** | Mu-Silicium 3.6 + `loader.efi` | Built with LLVM 18.1.8 (`-flto`); `5106 MB` contiguous RAM, `1080x2400` framebuffer. |
+| **XNU 12377 SMP + `cpufreq`** | `cpus=8 bootcpu=7 cpufreq=1 buttons=1` | All 8 cores (`RRRRRRRR`), GICv3, virtual timer PPI 19, up to 1804 / 2323 MHz, power & volume keys. |
+| **Metal GPU (Arcturus Engine)** | `a618=8 metal=1 gl=0` | `Adreno 618 (Arcturus Engine 2.0, chip 0x6010800)` built with `A618=1` + Mesa 25.0.7 AIR→NIR→ir3. Hardware wallpaper, frosted glass blur, widgets, Dock, live UI (`~102` submissions / 5 s, 0 hangs, 0 SMMU faults). |
+| **OpenGL ES 3.2 (fallback)** | `a618=8` (without `metal=1`) | Plain `arm64` Mesa 25.0.7 FD618 (`libOSMesa.8.dylib` + `libdarwin-gl.dylib`) with `22H390` `QuartzCore` hooks (`106/106` functions resolved). |
+| **UFS Storage & `var_store`** | `ufs=2 root_apfs=ufs_darwin ufs_write=1 var_store=1` | 5.6 GiB `--metal` system APFS image on `/dev/block/sda19` (`darwin`), booted via 4 MB `flashboot.apfs` (~1 s USB upload). Read/write verified (`260 MB`, 63 writes, 0 refused). |
+| **Wi-Fi (`WCN3990`)** | `modem=1 modem_after=45 wifi=1 if_attach_nx=3` | `ath10k.o` linked into XNU (`KCONFIG_FRAGMENTS="darwin ios18"`), QRTR WLFW + `en0` `UP RUNNING` + `wifid`/`apple80211` scanning, 0 SMMU faults. |
+| **Touch & Backlight** | `ft8756=1 backlight=2` | FocalTech FT8756 (`1080x2400`) + PM6150L WLED brightness slider hooked into `SpringBoard` and `backboardd`. |
+| **Audio, Battery, Haptic, Torch** | `adsp=1 adsp_after=15 sound=4 qg=1 charge=1 aw8624=5 torch=3` | ADSP (11 services) + TAS2562 speaker path, real `PM6150 QG` % + charging bolt in iPadOS status bar (`22H390` hooks), AW8624 haptics, PMIC torch. |
+
+### Upstream HackiOS Targets & Emulation
+
+| Target | State |
 | --- | --- |
-| Darwin 27.2 (24B119) | Home screen on a Snapdragon 780G phone, booted from RAM, drawn in software (`gpu=0`). Lock screen in QEMU. |
-| Darwin 26.6.2 (23G90) | Home screen on the same phone, first on 31 October 2026. |
-| Written, not yet seen on a phone | Bluetooth (`bt=2`), the kernel's own UFS driver (`phone_perf`), one image for a phone. Covered by the host tests and, where possible, by QEMU. |
-| Not working | What Darwin draws with the GPU (app icons, Liquid Glass) while the GPU is off. |
+| **Darwin 27.2 (`24B119`) / 26.6.2 (`23G90`)** | Supported upstream on Snapdragon 778G/780G (`redwood`/`renoir`, `arm64e` + `pacstrip`) and in QEMU. See [Documentation/darwin26-boot.md](Documentation/darwin26-boot.md) and [Documentation/metal-plugin.md](Documentation/metal-plugin.md). |
+| **QEMU (`virt`, aarch64)** | Full boot & self-test suite via `make qemu` ([Documentation/qemu.md](Documentation/qemu.md)). |
+| **Host Checks** | Lint, board/Kconfig validation, boot-args sync, and driver/tool unit tests via `make check`. |
 
-"Seen on a phone", "runs in QEMU" and "passes the host tests" are three different things here.
+---
 
-More: [booting Darwin](Documentation/darwin26-boot.md), [drivers](Documentation/drivers.md),
-[images](Documentation/images.md), [Metal and glass](Documentation/metal-glass.md).
+## Quick Start (`joyeuse` / iPadOS 18.7.12)
 
-## Build
+See [Documentation/joyeuse-ipados18.md](Documentation/joyeuse-ipados18.md) for complete setup, IPSW unpacking, firmware staging, local `DARWIN_DEVICES` UFS override, and partitioning steps.
 
-Unified product workflow (`envsetup.sh` / `out/target/product/<codename>/`):
+### 1. Build on Linux
 
-    source ./envsetup.sh
-    lunch darwin_redwood-userdebug
-    mka bootimage        # OpenCore EFI + OpenDuet boot.img
-    mka package          # out/target/product/redwood/ bundle (manifest, SHA256SUMS, zip)
+```bash
+export XNU_CLANG_DIR=/usr/bin
+export THEOS=$HOME/theos
+export IOS=/path/to/work/ipados18
+export DARWIN_DEVICES=/path/to/local/devices   # external board.dts with your phone's storage { } GUID
+export DARWIN_ARCH=arm64
 
-Or directly step by step:
+# Wi-Fi driver (WCN3990) & XNU 12377 (Skywalk v18)
+JOBS=1 bash kernel/lx/build-ath10k.sh
+KCONFIG_FRAGMENTS="darwin ios18" JOBS=1 bash kernel/build.sh -j1
 
-1. Kernel: `kernel/build.sh` (or `make kernel-check`, with LLVM's tools).
-2. Loader & OpenCore/OpenDuet: `arch/arm64/boot/build.sh`, then `tools/opencore.sh` (or `make package DEVICE=redwood`).
-3. Darwin's images: `darwin/userland/inj26.sh`, then `darwin/userland/root26-darwin.sh`.
+# UEFI loader (must use genuine LLVM 18.1.8 matching Mu-Silicium 3.6)
+PATH="/path/to/llvm18/bin:$PATH" BOARD=miatoll IDENTITY="$IOS/DeviceTree.bin" bash arch/arm64/boot/build.sh
 
-What each step needs: [Documentation/building.md](Documentation/building.md).
+# Plain-arm64 userland + Arcturus Engine Metal (Adreno 618) + ramdisks + UFS system image
+bash darwin/userland/inj26.sh
+A618=1 JOBS=1 bash darwin/userland/arcturus.sh
+env -u JOBS BOARD=miatoll SETUP=0 APFS_JOBS=1 bash darwin/userland/root26-darwin.sh
+LAUNCHDAEMONS="$IOS/jobs26" WALLPAPER=blue MODEM_FW="$MODEM_FW" APFS_JOBS=1 \
+  python3 darwin/tools/mkimage26.py --metal "$IOS/system18-ipad7-flash.apfs"
+```
 
-## Run
+### 2. Boot from Fastboot (UFS + Arcturus Metal)
 
-In QEMU:
+```bash
+export BENCH_HOME=fastboot
 
-    make qemu
+./bench enter
+./bench ramdisk "$IOS/flashboot.apfs"
 
-On a phone:
+BENCH_SECS=0 BENCH_CMDLINE="ufs=2 root_apfs=ufs_darwin ufs_write=1 var_store=1 var_save_secs=90 \
+  a618=8 metal=1 gl=0 ft8756=1 backlight=2 qg=1 charge=1 aw8624=5 torch=3 \
+  adsp=1 adsp_after=15 sound=4 modem=1 modem_after=45 wifi=1 if_attach_nx=3 \
+  launchd_unsecure_cache=1 island=0 ipc_opted_out=1 cpus=8 bootcpu=7 cpufreq=1 buttons=1" \
+  ./bench run
+```
 
-    ./bench enter
-    ./bench ramdisk IMAGE
-    BENCH_DEFCONFIG=NAME ./bench run
+### 3. Host Verification & QEMU
 
-On a phone's first day NAME goes `phone_first`, `phone_look`, `phone_metal`, `phone_ufs_check`, `phone_perf`.
-`tools/defconfig.py --list` names all the defconfigs. The runs in order and what each must say:
-[Documentation/phone-test.ru.md](Documentation/phone-test.ru.md).
+```bash
+make check          # lint + boards + kconfig + boot-args + host unit tests
+make qemu           # boot the built kernel in QEMU and run self-tests
+```
 
-A new phone: [Documentation/porting.md](Documentation/porting.md), and on one page
-[Documentation/porting-checklist.md](Documentation/porting-checklist.md). The Redwood (POCO X5 Pro) files are kept in the
-separate `poco-x5-pro-device` and `poco-x5-pro-uefi` repositories; this kernel is not tied to one phone.
+For the generic OpenCore/OpenDuet packaging workflow (`envsetup.sh` / `lunch` / `mka`) and porting new Snapdragon devices, see [Documentation/building.md](Documentation/building.md), [Documentation/porting.md](Documentation/porting.md), and [Documentation/porting-checklist.md](Documentation/porting-checklist.md).
 
-## Layout
+---
 
-| Directory | What |
+## Repository Layout
+
+| Directory | Contents |
 | --- | --- |
+| `arch/arm64/` | UEFI loader (`boot/`), board & SoC descriptions (`boot/dts/`, including `miatoll/`), platform kernel code (`kernel/`), defconfigs & Kconfig (`configs/`), `pacstrip` (`tools/`) |
 | `boot/opencore/` | **Darwin OpenCore** & **OpenDuet** UEFI boot kit (portable Snapdragon ADB dumper, `EFI/` builder, `boot.img` packager) |
+| `components/` | Darwin userland subsystems (`apple-id`, `audio`, `brightness`, `camera`, `icons`, `island`, `location`, `sep`, `statusbar`, `tweaks`, `wallpaper`) and pinned upstream manifest (`upstream.dts`) |
+| `crypto/`, `security/` | Kernel cryptography stand-in (`minicrypto`) and AMFI/Sandbox policy replacements |
+| `darwin/` | User-space build scripts (`userland/`: `inj26.sh`, `arcturus.sh`, `root26-darwin.sh`, `ssh.sh`) and IPSW/APFS image tools (`tools/`: `unpack.sh`, `mkimage26.py`, `ramdisk-root.py`) |
 | `device/` | Declarative device and SoC product manifests (`device/common/`, `device/qcom/`, `device/xiaomi/redwood/`) |
-| `arch/arm64/` | The loader, the UEFI port, the boards (`boot/dts/`), the defconfigs (`configs/`) |
-| `drivers/` | The drivers (`board/`) and the IOKit replacements (`iokit/`) |
-| `fs/` | APFS, read and written, and the file system in memory |
-| `crypto/`, `security/` | The kernel's cryptography provider and the AMFI replacement |
-| `init/`, `lib/` | The first programs Darwin runs and their small C library |
-| `graphics/arcturus/` | **Arcturus Engine** GPU driver, PM4/GMEM scheduler, AIR→NIR→IR3 compiler, runtime plug-in & Rust helper |
-| `components/` | Parts of Darwin: Apple ID, the keystore, camera, sound, brightness, wallpaper, status bar, tweaks |
-| `kernel/` | Apple's release, the patches to it, and the tools that build the kernel |
-| `darwin/` | Darwin 26/27 user space: the image and library builders |
-| `tools/`, `workbench/`, `scripts/` | The tools, the tests that need no phone, and what you run by hand |
-| `samples/` | Starting points to copy: a phone's own repository, a defconfig |
+| `Documentation/` | Port guides, architecture, drivers, boot-args reference, and troubleshooting ([index](Documentation/README.md)) |
+| `drivers/` | Qualcomm hardware drivers (`board/`, including `adreno618.c` and `miatoll_*.c`) and IOKit replacements (`iokit/`) |
+| `fs/` | Read/write APFS driver and in-memory `ramfs` |
+| `graphics/arcturus/` | **Arcturus Engine** Metal GPU driver, PM4/GMEM scheduler, AIR→NIR→ir3 compiler (A635 & `A618=1`), runtime plugin, and Rust helper |
+| `graphics/adreno618/` | Adreno 618 OpenGL ES 3.2 fallback builder (Mesa 25.0.7 FD618 + `libdarwin-gl.dylib`) |
+| `include/`, `init/`, `lib/` | Shared kernel/user headers, `stage0`/`init`/`var_store`, and `libmini` |
+| `kernel/` | Apple `xnu-12377.121.6` pin (`UPSTREAM`), topic patches (`patches/`), overlay, build system, and LinuxKPI Wi-Fi layer (`lx/`, `ath10k` & `ath11k`) |
+| `tools/`, `scripts/`, `workbench/` | Build/validation tools, operator scripts, and host unit test suite |
+| `userland/` | First-generation user-space sources shared by the current injected libraries (`userland/userland/src/`) |
 
-The whole map: [Documentation/layout.md](Documentation/layout.md). Who keeps what: `MAINTAINERS`.
+The full directory map is in [Documentation/layout.md](Documentation/layout.md); subsystem ownership is in [MAINTAINERS](MAINTAINERS).
+
+---
 
 ## Contributing
 
-* Change the file where it is kept (`drivers/board/thermal.c`), not a copy in an assembled tree.
-* `make check` must pass; for a kernel change also `kernel/verify.sh` and `kernel/syntax-check.sh`.
-* One topic a commit. The subject starts with what it touches (`drivers/board/thermal:`), the body says why.
-* Nothing of Apple's, of a phone maker's or of a vendor's is committed: `tools/check-publishable.sh` looks.
+- Edit sources at their canonical location (e.g. `drivers/board/thermal.c`), not inside an assembled kernel tree.
+- `make check` must pass before every commit; for kernel edits also run `kernel/verify.sh` and `kernel/syntax-check.sh`.
+- Never commit Apple binaries/files, OEM firmware, device dumps, or personal GPT GUIDs (`tools/check-publishable.sh` enforces this).
+- Keep commits focused and clearly state what was verified (compile / host test / live hardware).
 
 More: [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Developers
+---
 
-* @oodze
-* @netusd
-* @chainarb
-* @wryzzew
-* @hxfuxyyXD
-* 🇨🇳 @hualuo520, Rhaenja Hun｜杭润嘉, Developer / Sponsor
+## Credits & Upstream Developers
+
+Built on upstream **HackiOS**:
+
+- `@oodze`
+- `@netusd`
+- `@chainarb`
+- `@wryzzew`
+- `@hxfuxyyXD`
+- `@hualuo520`, Rhaenja Hun｜杭润嘉, Developer / Sponsor
+- `@qdizax-w` (`miatoll` / SM7125 bring-up foundation)
+
+---
 
 ## Licence
 
-Our work is MIT (`LICENSES/preferred/MIT`). What extends Apple's kernel and what came from Darwin is APSL 2.0
-(`LICENSES/other/APSL-2.0`). The list: [NOTICE.md](NOTICE.md).
+Original project code and documentation are licensed under the **MIT License** ([LICENSES/preferred/MIT](LICENSES/preferred/MIT)). Code extending Apple's XNU kernel or derived from Darwin is licensed under **APSL 2.0** ([LICENSES/other/APSL-2.0](LICENSES/other/APSL-2.0)). Third-party attribution and per-directory licensing details are listed in [NOTICE.md](NOTICE.md).

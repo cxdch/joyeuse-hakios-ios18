@@ -92,15 +92,32 @@ With a host Mesa build (`tools/mk-mesa-host.sh`):
 make test MESA=1 -j4
 ```
 
-### Target Device Build (iOS / arm64e for darwin)
-From the parent kernel workspace (`hakios-gpu`):
+### Target Device Build (iOS / iPadOS `arm64` or `arm64e`)
+
+From the repository root:
+
 ```sh
-bash ./darwin/userland/arcturus.sh
+# Adreno 642L / A635 (default, arm64e)
+bash darwin/userland/arcturus.sh
+
+# Adreno 618 (SM7125 / miatoll, plain arm64 for iPadOS 18.7.12)
+DARWIN_ARCH=arm64 A618=1 JOBS=1 bash darwin/userland/arcturus.sh
 ```
+
 Or standalone with an iOS SDK:
+
 ```sh
 make ios SDK=/path/to/iPhoneOS16.5.sdk IOS_ARCH=arm64e
+make ios SDK=/path/to/iPhoneOS16.5.sdk IOS_ARCH=arm64 A618=1
 ```
+
+#### Adreno 618 (`A618=1`) Notes
+
+Passing `A618=1` defines `-DARCTURUS_ENGINE_A618` and selects the `a6xx_gen1` Adreno 618 (`0x06010800`, `gpu_id=618`, `kHasLpac=false`, `kHasTexFilterCubic=false`, `kNumCcu=1`, `kNumSpCores=1`, `kInstrCacheSize=64`, `kTileAlignH=32`) tables in `include/arcturus-engine/a6xx.hpp`:
+
+- Hardware bicubic sampler filters fall back to `A6XX_TEX_LINEAR` on `a6xx_gen1` (`src/texture.cpp`).
+- GMEM, hardware binning, and draw-count GMEM promotion default to off (`0`) in `runtime/ArcturusEngineCA.m` because A618 requires `CP_REG_WRITE` tracking for `RB_RENDER_CNTL` in binning passes (override via `metal_gmem=1`, `metal_gmem_binning=1`, `metal_gmem_draws=N`).
+- Verified live on Xiaomi Redmi Note 9 Pro (`joyeuse`) running iPadOS 18.7.12 (`22H390`) with 0 GPU hangs and 0 SMMU faults (see [Documentation/joyeuse-ipados18.md](../../Documentation/joyeuse-ipados18.md)).
 
 ---
 
