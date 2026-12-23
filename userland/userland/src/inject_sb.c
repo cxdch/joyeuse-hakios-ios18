@@ -282,6 +282,16 @@ replace_method(const char *class_name, const char *selector, uintptr_t expected,
 #define UIBatteryViewShouldShowBoltIMP      0x184d8deacUL
 #define UIBatteryViewChargePercentIMP       0x184a90bbcUL
 #define UIBatteryViewSetChargePercentIMP    0x184e58184UL
+#elif defined(DARWIN_IOS18_22H390)
+/* UIKitCore 22H390 (iPadOS 18.7.12, iPad7,11 plain arm64); unslid IMPs from its dyld shared cache. */
+#define UIDeviceBatteryLevelIMP             0x185c8a88cUL
+#define UIDeviceBatteryStateIMP             0x18549cadcUL
+#define UIBatteryViewShowsPercentageIMP     0x1852d5794UL
+#define UIBatteryViewSetShowsPercentageIMP  0x185427060UL
+#define UIBatteryViewShouldShowBoltIMP      0x1852d5698UL
+#define UIBatteryViewChargePercentIMP       0x1852d57d4UL
+#define UIBatteryViewSetChargePercentIMP    0x185053c44UL
+#define CSBatteryChargingRingLevelIMP       0x1d23998f8UL
 #else
 #define UIDeviceBatteryLevelIMP             0x1897021b0UL
 #define UIDeviceBatteryStateIMP             0x189209794UL
@@ -290,6 +300,9 @@ replace_method(const char *class_name, const char *selector, uintptr_t expected,
 #define UIBatteryViewShouldShowBoltIMP      0x189203e28UL
 #define UIBatteryViewChargePercentIMP       0x189a935d8UL
 #define UIBatteryViewSetChargePercentIMP    0x18928d310UL
+#endif
+#ifndef CSBatteryChargingRingLevelIMP
+#define CSBatteryChargingRingLevelIMP       0x1c48c2cf4UL
 #endif
 
 /*
@@ -2025,7 +2038,7 @@ darwin_springboard_init(void)
 	    (IMP *)&original_battery_view_charge_percent);
 	replace_method("_UIBatteryView", "setChargePercent:", UIBatteryViewSetChargePercentIMP, (IMP)battery_view_set_charge_percent,
 	    (IMP *)&original_battery_view_set_charge_percent);
-	replace_method("CSBatteryChargingRingView", "batteryChargingLevel", 0x1c48c2cf4UL, (IMP)ring_charging_level,
+	replace_method("CSBatteryChargingRingView", "batteryChargingLevel", CSBatteryChargingRingLevelIMP, (IMP)ring_charging_level,
 	    (IMP *)&original_ring_charging_level);
 	battery_lvl = (IMP)original_battery_level;
 	battery_st  = (IMP)original_battery_state;

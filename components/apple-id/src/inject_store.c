@@ -5733,13 +5733,21 @@ darwin_record_resolved(void *promise)
 	}
 }
 
+#ifdef __arm64e__
+#define DARWIN_ASM_PACIBSP "\tpacibsp\n"
+#define DARWIN_ASM_RETAB   "\tretab\n"
+#else
+#define DARWIN_ASM_PACIBSP ""
+#define DARWIN_ASM_RETAB   "\tret\n"
+#endif
+
 /* one trampoline: save fp/lr (lr = the caller's creation site); call the original with every caller
  * register intact; save its x0 return; call darwin_record_promise(x0, saved_lr); restore x0; return. */
 __asm__(
 "	.text\n"
 "	.p2align 2\n"
 "_darwin_tramp_init:\n"
-"	pacibsp\n"
+DARWIN_ASM_PACIBSP
 "	stp x29, x30, [sp, #-16]!\n"
 "	mov x29, sp\n"
 "	adrp x17, _old_promise_init_g@PAGE\n"
@@ -5750,10 +5758,10 @@ __asm__(
 "	bl  _darwin_record_promise\n"
 "	ldp x0, x1, [sp], #16\n"
 "	ldp x29, x30, [sp], #16\n"
-"	retab\n"
+DARWIN_ASM_RETAB
 "	.p2align 2\n"
 "_darwin_tramp_resolve:\n"                      /* Promise.resolve(_:): self (the promise) is in x20 */
-"	pacibsp\n"
+DARWIN_ASM_PACIBSP
 "	stp x29, x30, [sp, #-16]!\n"
 "	mov x29, sp\n"
 "	str x20, [sp, #-16]!\n"                 /* save self before the call; keep 16-byte alignment */
@@ -5763,13 +5771,13 @@ __asm__(
 "	ldr  x0, [sp], #16\n"                   /* x0 = the resolved promise */
 "	bl  _darwin_record_resolved\n"
 "	ldp x29, x30, [sp], #16\n"
-"	retab\n"
+DARWIN_ASM_RETAB
 /* darwin_call_resolve(promise, arg, fn): call a Swift Promise method whose self is in x20 (swiftself)
  * with the one argument (the error, or a pointer to the value) in x0. Used to force-resolve a stuck
  * bootstrap promise from our own thread. */
 "	.p2align 2\n"
 "_darwin_call_resolve:\n"                        /* x0=promise, x1=arg, x2=fn */
-"	pacibsp\n"
+DARWIN_ASM_PACIBSP
 "	stp x29, x30, [sp, #-16]!\n"
 "	mov x29, sp\n"
 "	str x20, [sp, #-16]!\n"                 /* preserve caller's x20 (callee-saved) */
@@ -5779,7 +5787,7 @@ __asm__(
 "	blr x16\n"
 "	ldr x20, [sp], #16\n"
 "	ldp x29, x30, [sp], #16\n"
-"	retab\n"
+DARWIN_ASM_RETAB
 );
 extern void darwin_tramp_init(void);
 extern void darwin_tramp_resolve(void);
@@ -5809,7 +5817,7 @@ darwin_record_isoffline(long v)
 __asm__(
 "	.text\n	.p2align 2\n"
 "_darwin_tramp_isoffline:\n"
-"	pacibsp\n"
+DARWIN_ASM_PACIBSP
 "	stp x29, x30, [sp, #-16]!\n"
 "	mov x29, sp\n"
 "	adrp x17, _old_isoffline_g@PAGE\n"
@@ -5819,7 +5827,7 @@ __asm__(
 "	bl  _darwin_record_isoffline\n" /* x0 already = the Bool */
 "	ldp x0, x1, [sp], #16\n"
 "	ldp x29, x30, [sp], #16\n"
-"	retab\n"
+DARWIN_ASM_RETAB
 );
 extern void darwin_tramp_isoffline(void);
 
@@ -5863,7 +5871,7 @@ darwin_record_wdoffline(long isoffline)
 __asm__(
 "	.text\n	.p2align 2\n"
 "_darwin_tramp_didfinish:\n"            /* didFinishBootstrap(): self in x20, void -> call old, then log */
-"	pacibsp\n"
+DARWIN_ASM_PACIBSP
 "	stp x29, x30, [sp, #-16]!\n"
 "	mov x29, sp\n"
 "	adrp x17, _old_didfinish_g@PAGE\n"
@@ -5871,10 +5879,10 @@ __asm__(
 "	blr  x17\n"                     /* x20 (self) untouched */
 "	bl  _darwin_record_didfinish\n"
 "	ldp x29, x30, [sp], #16\n"
-"	retab\n"
+DARWIN_ASM_RETAB
 "	.p2align 2\n"
 "_darwin_tramp_wdinit:\n"               /* init(...isOffline x1...): read x1, preserve all args, call old */
-"	pacibsp\n"
+DARWIN_ASM_PACIBSP
 "	stp x29, x30, [sp, #-16]!\n"
 "	mov x29, sp\n"
 "	stp x0, x1, [sp, #-16]!\n"      /* save the five arg/context pairs the init needs */
@@ -5893,7 +5901,7 @@ __asm__(
 "	ldr  x17, [x17, _old_wdinit_g@PAGEOFF]\n"
 "	blr  x17\n"                     /* original args intact -> real init runs; x0 = result */
 "	ldp x29, x30, [sp], #16\n"
-"	retab\n"
+DARWIN_ASM_RETAB
 );
 extern void darwin_tramp_didfinish(void);
 extern void darwin_tramp_wdinit(void);
@@ -6129,23 +6137,23 @@ darwin_record_cont_resumed(void *cont)
 __asm__(
 "	.text\n	.p2align 2\n"
 "_darwin_tramp_cont_init:\n"                            /* swift_continuation_init(ctx,flags)->task; lr=site */
-"	pacibsp\n	stp x29, x30, [sp, #-16]!\n	mov x29, sp\n"
+DARWIN_ASM_PACIBSP "	stp x29, x30, [sp, #-16]!\n	mov x29, sp\n"
 "	adrp x17, _old_cont_await_g@PAGE\n	ldr x17, [x17, _old_cont_await_g@PAGEOFF]\n	blr x17\n"
 "	stp x0, x1, [sp, #-16]!\n"                      /* x0 = the returned task (what resume later takes) */
 "	ldr x1, [x29, #8]\n	bl _darwin_record_cont_await\n"  /* record(task, caller); x0 already = task */
-"	ldp x0, x1, [sp], #16\n	ldp x29, x30, [sp], #16\n	retab\n"
+"	ldp x0, x1, [sp], #16\n	ldp x29, x30, [sp], #16\n" DARWIN_ASM_RETAB
 "	.p2align 2\n_darwin_tramp_cont_resume:\n"
-"	pacibsp\n	stp x29, x30, [sp, #-16]!\n	mov x29, sp\n	str x0, [sp, #-16]!\n"
+DARWIN_ASM_PACIBSP "	stp x29, x30, [sp, #-16]!\n	mov x29, sp\n	str x0, [sp, #-16]!\n"
 "	adrp x17, _old_cont_resume_g@PAGE\n	ldr x17, [x17, _old_cont_resume_g@PAGEOFF]\n	blr x17\n"
-"	ldr x0, [sp], #16\n	bl _darwin_record_cont_resumed\n	ldp x29, x30, [sp], #16\n	retab\n"
+"	ldr x0, [sp], #16\n	bl _darwin_record_cont_resumed\n	ldp x29, x30, [sp], #16\n" DARWIN_ASM_RETAB
 "	.p2align 2\n_darwin_tramp_cont_tres:\n"
-"	pacibsp\n	stp x29, x30, [sp, #-16]!\n	mov x29, sp\n	str x0, [sp, #-16]!\n"
+DARWIN_ASM_PACIBSP "	stp x29, x30, [sp, #-16]!\n	mov x29, sp\n	str x0, [sp, #-16]!\n"
 "	adrp x17, _old_cont_tres_g@PAGE\n	ldr x17, [x17, _old_cont_tres_g@PAGEOFF]\n	blr x17\n"
-"	ldr x0, [sp], #16\n	bl _darwin_record_cont_resumed\n	ldp x29, x30, [sp], #16\n	retab\n"
+"	ldr x0, [sp], #16\n	bl _darwin_record_cont_resumed\n	ldp x29, x30, [sp], #16\n" DARWIN_ASM_RETAB
 "	.p2align 2\n_darwin_tramp_cont_treserr:\n"
-"	pacibsp\n	stp x29, x30, [sp, #-16]!\n	mov x29, sp\n	str x0, [sp, #-16]!\n"
+DARWIN_ASM_PACIBSP "	stp x29, x30, [sp, #-16]!\n	mov x29, sp\n	str x0, [sp, #-16]!\n"
 "	adrp x17, _old_cont_treserr_g@PAGE\n	ldr x17, [x17, _old_cont_treserr_g@PAGEOFF]\n	blr x17\n"
-"	ldr x0, [sp], #16\n	bl _darwin_record_cont_resumed\n	ldp x29, x30, [sp], #16\n	retab\n"
+"	ldr x0, [sp], #16\n	bl _darwin_record_cont_resumed\n	ldp x29, x30, [sp], #16\n" DARWIN_ASM_RETAB
 );
 extern void darwin_tramp_cont_init(void);
 extern void darwin_tramp_cont_resume(void);

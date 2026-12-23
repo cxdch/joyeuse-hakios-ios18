@@ -32,8 +32,13 @@ hud_disabled(void)
 {
 	char args[1024] = "";
 	size_t size = sizeof(args) - 1;
-	if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "arcturus_hud=0") != NULL) {
-		return YES;
+	if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0) {
+		if (strstr(args, "arcturus_hud=0") != NULL) {
+			return YES;
+		}
+		if (strstr(args, "metal=1") == NULL && strstr(args, "arcturus_hud=1") == NULL) {
+			return YES;
+		}
 	}
 	if (access(kWarmupDonePath, F_OK) == 0) return YES;
 	return NO;

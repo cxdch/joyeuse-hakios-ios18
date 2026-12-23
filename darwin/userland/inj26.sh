@@ -27,12 +27,14 @@ cp -R "$US/src/board" "$O/src/"    # (the headers the libraries share with the k
 #     and the explanation through its pointer, as on 16.5; on 27.2 the switcher is offered (DARWIN_POSTER_SWITCHER=1):
 #     with PosterBoard a launch angel again (mkimage26.py) it opens, where 16.5's is black
 SB_DEFS=()
-case $BUILD in
+case "$BUILD-$DARWIN_ARCH" in
 # iOS 18.7.8 (iPhone11,8): from the cache's own method lists; the activation state and the reason are both at +8, as on 16.5
-22H352)	SB_ACTIVATION=0x1d883ca2c SB_SETUP=0x1d89926f4 SB_SNAPSHOT_FORMAT=0x222f1be90 SB_LONG_PRESS=0x1d8cd467c SB_POSTER='' ;;
-23G90)	SB_ACTIVATION=0x22450fdc0 SB_SETUP=0x224675b68 SB_SNAPSHOT_FORMAT='' SB_LONG_PRESS='' SB_POSTER='' ;;
-24B119)	SB_ACTIVATION=0x2274356b8 SB_SETUP=0x22757d3fc SB_SNAPSHOT_FORMAT=0x2b42c8d38 SB_LONG_PRESS=0x227922350 SB_POSTER=0x2272817c4 SB_DEFS=(-DDARWIN_IOS27) ;;   # 27.2: the reason at +0x38 now; the hook passes 0 on
-*)	echo "inj26.sh: no SpringBoard addresses for $BUILD: those hooks will be left alone" >&2
+22H352-*)	SB_ACTIVATION=0x1d883ca2c SB_SETUP=0x1d89926f4 SB_SNAPSHOT_FORMAT=0x222f1be90 SB_LONG_PRESS=0x1d8cd467c SB_POSTER='' ;;
+# iPadOS 18.7.12 (iPad7,11, plain arm64): from dyld_shared_cache_arm64; activation state and setup reason are both at +8
+22H390-arm64)	SB_ACTIVATION=0x1d276f57c SB_SETUP=0x1d28acf38 SB_SNAPSHOT_FORMAT=0x21a85d9b8 SB_LONG_PRESS=0x1d2bb1d74 SB_POSTER='' SB_DEFS=(-DDARWIN_IOS18_22H390) ;;
+23G90-*)	SB_ACTIVATION=0x22450fdc0 SB_SETUP=0x224675b68 SB_SNAPSHOT_FORMAT='' SB_LONG_PRESS='' SB_POSTER='' ;;
+24B119-*)	SB_ACTIVATION=0x2274356b8 SB_SETUP=0x22757d3fc SB_SNAPSHOT_FORMAT=0x2b42c8d38 SB_LONG_PRESS=0x227922350 SB_POSTER=0x2272817c4 SB_DEFS=(-DDARWIN_IOS27) ;;   # 27.2: the reason at +0x38 now; the hook passes 0 on
+*)	echo "inj26.sh: no SpringBoard addresses for $BUILD ($DARWIN_ARCH): those hooks will be left alone" >&2
 	SB_ACTIVATION='' SB_SETUP='' SB_SNAPSHOT_FORMAT='' SB_LONG_PRESS='' SB_POSTER='' ;;
 esac
 [ -z "$SB_ACTIVATION" ] || sed_inplace -e "s/0x1c4bc8dfcUL/${SB_ACTIVATION}UL/" -e "s/0x1c4cdd3a4UL/${SB_SETUP}UL/" "$O/src/inject_sb.c"

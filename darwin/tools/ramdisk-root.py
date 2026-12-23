@@ -14,6 +14,7 @@ ramdisk's own. The baseband's, updaters' and accessories' firmware is left out. 
 import argparse
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,24 @@ import im4p  # noqa: E402
 
 LEFT_OUT = ('/usr/standalone', '/usr/lib/updaters')
 MACH_O = (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe')
+
+
+def is_arm64e_data(data):
+    if len(data) < 32:
+        return False
+    magic = struct.unpack_from('<I', data)[0]
+    if magic == 0xfeedfacf:
+        cputype, subtype = struct.unpack_from('<ii', data, 4)
+        return cputype == 0x0100000c and (subtype & 0xff) == 2
+    if struct.unpack_from('>I', data)[0] in (0xcafebabe, 0xcafebabf):
+        big = struct.unpack_from('>I', data)[0] == 0xcafebabf
+        count = struct.unpack_from('>I', data, 4)[0]
+        size = 32 if big else 20
+        for i in range(min(count, 16, (len(data) - 8) // size)):
+            cputype, subtype = struct.unpack_from('>ii', data, 8 + i * size)
+            if cputype == 0x0100000c and (subtype & 0xff) == 2:
+                return True
+    return False
 
 
 def main():
@@ -57,11 +76,12 @@ def main():
                 data = inode.contents()
                 target.write_bytes(data)
                 if data[:4] in MACH_O:
-                    stripped = target.with_name(target.name + '.stripped')
-                    subprocess.run([strip, 'macho', target, stripped], check=True, stdout=subprocess.DEVNULL)
-                    stripped.replace(target)
+                    if is_arm64e_data(data):
+                        stripped = target.with_name(target.name + '.stripped')
+                        subprocess.run([strip, 'macho', target, stripped], check=True, stdout=subprocess.DEVNULL)
+                        stripped.replace(target)
+                        programs += 1
                     target.chmod(0o755)
-                    programs += 1
         container.close()
         if not options.launchd:
             base = work / 'base.img'

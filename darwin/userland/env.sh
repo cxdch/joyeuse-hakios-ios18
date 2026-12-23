@@ -34,15 +34,31 @@ found = [n for n, b in boards.usable(None, "env.sh")[1].items() if "uefi" in b]
 print(named or (found[0] if len(found) == 1 else ""))')
 fi
 SDK=${DARWIN_SDK:-$THEOS/sdks/iPhoneOS16.5.sdk}   # (DARWIN_SDK: another place of it, as kernel/build.sh takes)
-# our own arm64e code: built against the 16.5 SDK (theos), run on iOS 26/27 after pacstrip has taken its
-# pointer authentication out
-# Linked by ld64 (theos' cctools, or DARWIN_LD), as arm64e. Without it, by LLVM's ld64.lld, which writes arm64e
+# Target userland architecture: auto-detect plain arm64 (e.g., iPad 7 / A10 iPadOS 18) vs arm64e (A12+ with pacstrip).
+if [ -z "${DARWIN_ARCH:-}" ]; then
+	if [ -f "$IOS/dyld/dyld_shared_cache_arm64" ] && [ ! -f "$IOS/dyld/dyld_shared_cache_arm64e" ]; then
+		DARWIN_ARCH=arm64
+	else
+		DARWIN_ARCH=arm64e
+	fi
+fi
+export DARWIN_ARCH
+# our own arm64 or arm64e code: built against the 16.5 SDK (theos). For arm64e, pacstrip takes out pointer authentication.
+# Linked by ld64 (theos' cctools, or DARWIN_LD), as arm64/arm64e. Without it, by LLVM's ld64.lld, which writes arm64e
 # code into a plain arm64 file with classic binding opcodes that dyld refuses in an arm64e process ("bad bind
 # opcode 0x00"): then the code is built for arm64 with chained fixups and its header named arm64e afterwards
 # (pac_strip below), as Documentation/darwin26-boot.md found to load (there is no PAC to take out of arm64 code)
 DARWIN_LD=${DARWIN_LD:-$THEOS/toolchain/linux/iphone/bin/ld}
 # shellcheck disable=SC2034  # for the scripts that source this file
-if [ -x "$DARWIN_LD" ]; then
+if [ "$DARWIN_ARCH" = arm64 ]; then
+	if [ -x "$DARWIN_LD" ]; then
+		DYN="xnu-clang -arch arm64 -isysroot $SDK -O1 -mios-version-min=16.0 --ld-path=$DARWIN_LD"
+		DARWIN_LLD=0
+	else
+		DYN="xnu-clang -arch arm64 -isysroot $SDK -O1 -mios-version-min=16.0 -Wl,-fixup_chains"
+		DARWIN_LLD=1
+	fi
+elif [ -x "$DARWIN_LD" ]; then
 	DYN="xnu-clang -arch arm64e -isysroot $SDK -O1 -mios-version-min=16.0 --ld-path=$DARWIN_LD"
 	DARWIN_LLD=0
 else
@@ -68,10 +84,13 @@ if [ ! -x "$PACSTRIP" ] || [ "$IOS_REPO/arch/arm64/tools/pacstrip.c" -nt "$PACST
 	fi
 	cc -O2 "${PACSTRIP_CFLAGS[@]}" -o "$PACSTRIP" "$IOS_REPO/arch/arm64/tools/pacstrip.c" "${PACSTRIP_LDFLAGS[@]}" -lcrypto || { echo "pacstrip did not build (it needs libcrypto)" >&2; exit 1; }
 fi
-# pac_strip IN [OUT]: IN with its PAC instructions rewritten, into OUT or in place; the build stops when pacstrip
-# refuses it (a file that is not arm64e), where "pacstrip ... && mv" let it through as it was
+# pac_strip IN [OUT]: for arm64e, rewrites PAC instructions into OUT or in place; for plain arm64, copies/keeps as-is.
 pac_strip() {
 	local out=${2:-$1.strip}
+	if [ "$DARWIN_ARCH" = arm64 ]; then
+		[ -z "${2:-}" ] || cp -f "$1" "$2"
+		return 0
+	fi
 	# (linked by ld64.lld: the arm64 file's CPU subtype made arm64e with its pointer authentication ABI, 0x80000002)
 	[ "$DARWIN_LLD" = 0 ] || python3 -c '
 import struct, sys

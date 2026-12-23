@@ -58,6 +58,9 @@ def kept(props, skip):
 
 def emit(label, props, skip):
     kept_ = kept(props, skip)
+    if not kept_:
+        emit_empty(label)
+        return
     blob = bytearray()
     print(f'/* {len(kept_)} properties */')
     print(f'static const struct identity_prop {label}[] = {{')
@@ -137,18 +140,29 @@ def placeholder():
 # against the device's class: /product's artwork-device-subtype is its height in pixels, artwork-scale-factor
 # its pixels a point, and the width goes with the height (every iPhone since the iPhone 8).
 WIDTHS = {1334: 750, 1792: 828, 2208: 1242, 2340: 1080, 2436: 1125, 2532: 1170, 2556: 1179, 2622: 1206,
-          2688: 1242, 2778: 1284, 2796: 1290, 2868: 1320}
+          2688: 1242, 2778: 1284, 2796: 1290, 2868: 1320,
+          # iPads (portrait width x height)
+          2048: 1536, 2160: 1620, 2266: 1488, 2360: 1640, 2388: 1668, 2732: 2048}
+IPAD_ZERO_SUBTYPE_SCREENS = {
+    'iPad (7th generation)': (1620, 2160),
+    'iPad (8th generation)': (1620, 2160),
+    'iPad (9th generation)': (1620, 2160),
+}
 PLACEHOLDER_SCREEN = (1125, 2436, 3)    # the iPhone X's, which the display had before it was the identity's
 
 
 def screen(product):
-    """(width, height, scale) of the iPhone's screen, from its /product."""
+    """(width, height, scale) of the device's screen, from its /product."""
     props = dict(product)
     try:
         height = int.from_bytes(props['artwork-device-subtype'][:4], 'little')
         scale = int.from_bytes(props['artwork-scale-factor'][:4], 'little')
     except KeyError as missing:
-        raise SystemExit(f'mkidentity.py: /product has no {missing}: not an iPhone\'s device tree?')
+        raise SystemExit(f'mkidentity.py: /product has no {missing}: not an iPhone/iPad device tree?')
+    if height == 0 and props.get('artwork-device-idiom', b'').rstrip(b'\0') == b'pad':
+        pname = props.get('product-name', b'').rstrip(b'\0').decode(errors='replace')
+        w, h = IPAD_ZERO_SUBTYPE_SCREENS.get(pname, (1536, 2048))
+        return w, h, scale
     if height not in WIDTHS:
         raise SystemExit(f'mkidentity.py: a screen {height} pixels high (artwork-device-subtype) is not in WIDTHS')
     return WIDTHS[height], height, scale
@@ -180,10 +194,12 @@ def identity(raw):
     root, _ = parse(unwrap(raw))
     children = {name_of(c): c for c in root[1]}
     product = {name_of(c): c for c in children['product'][1]}
-    # (the camera's: the loader takes from it what the hardware here has, the flash so far)
+    # (the camera's: the loader takes from it what the hardware here has, the flash so far; iPads may omit /product/haptics)
+    haptics = kept(product['haptics'][0], NODE_SKIP) if 'haptics' in product else []
+    camera = kept(product['camera'][0], NODE_SKIP) if 'camera' in product else []
     return platform_name(children), screen(children['product'][0]), [
         ('identity_root', kept(root[0], ROOT_SKIP)), ('identity_product', kept(children['product'][0], NODE_SKIP)),
-        ('identity_haptics', kept(product['haptics'][0], NODE_SKIP)), ('identity_camera', kept(product['camera'][0], NODE_SKIP))]
+        ('identity_haptics', haptics), ('identity_camera', camera)]
 
 
 BLOB_MAGIC = b'IDNT'

@@ -44,7 +44,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
 I = os.environ.get('IOS') or os.environ.get('DARWIN_FW') or os.path.join(os.path.dirname(REPO), 'ios27')  # the unpacked IPSW
 ROOT = I + '/rootfs'
-CACHE = I + '/dyld-strip'
+# Plain arm64 (e.g. iPad 7 / A10) uses the unmodified dyld cache in $IOS/dyld directly (no pacstrip).
+CACHE = os.environ.get('CACHE') or (
+    I + '/dyld-strip' if os.path.isdir(I + '/dyld-strip') else
+    (I + '/dyld' if os.path.isfile(I + '/dyld/dyld_shared_cache_arm64') else I + '/dyld-strip')
+)
 OBJ = os.environ.get('OBJ') or I + '/obj'           # what darwin/userland/root26-darwin.sh built: stage0
 APFS = REPO + '/tools/apfs/mkapfs.py'
 PACSTRIP = os.environ.get('PACSTRIP') or REPO + '/arch/arm64/tools/pacstrip'    # (darwin/userland/env.sh builds it)
@@ -481,14 +485,22 @@ def default_wallpaper():
     import plistlib
 
     identifier = wallpaper_identifier(os.environ.get('WALLPAPER', 'yellow'))
-    path = os.path.join(WORK, 'Library/Wallpaper/DefaultWallpapers~iphone.plist')
+    path = None
+    for cand in ('Library/Wallpaper/DefaultWallpapers~iphone.plist', 'Library/Wallpaper/DefaultWallpapers~ipad.plist'):
+        p = os.path.join(WORK, cand)
+        if os.path.isfile(p):
+            path = p
+            break
+    if path is None:
+        print('mkimage26: no DefaultWallpapers~{iphone,ipad}.plist in image; leaving default wallpaper alone')
+        return
     with open(path, 'rb') as f:
         defaults = plistlib.load(f)
     defaults['default'] = {'wallpaperIdentifier': identifier, 'collectionIdentifier': STRIPE_COLLECTION}
     os.remove(path)
     with open(path, 'wb') as f:
         plistlib.dump(defaults, f)
-    print(f'mkimage26: the default wallpaper is Stripe {identifier}')
+    print(f'mkimage26: the default wallpaper is Stripe {identifier} ({os.path.basename(path)})')
 
 
 JB = os.environ.get('JB') or REPO + '/components/tweaks/jb/root/var/jb'
@@ -741,7 +753,7 @@ def main():
         sys.exit(__doc__)
     if os.environ.get('WALLPAPER', 'stock') != 'stock':
         wallpaper_identifier(os.environ['WALLPAPER'])               # (a wrong name stops the build here, not after it)
-    if not os.access(PACSTRIP, os.X_OK):                            # (and so does a missing pacstrip)
+    if not os.access(PACSTRIP, os.X_OK) and not os.path.isfile(os.path.join(CACHE, 'dyld_shared_cache_arm64')):
         sys.exit(f'mkimage26: no pacstrip at {PACSTRIP} (darwin/userland/env.sh builds it; or PACSTRIP=FILE)')
     if os.path.exists(WORK):
         shutil.rmtree(WORK)
@@ -755,7 +767,8 @@ def main():
     chosen = list(dict(selection(minimal)).items())      # (one source for each path: the last)
     if PRUNE:
         chosen = [(rel, src) for rel, src in chosen if not pruned(rel)]
-    with ThreadPoolExecutor(os.cpu_count()) as pool:
+    workers = int(os.environ.get('APFS_JOBS') or os.cpu_count() or 1)
+    with ThreadPoolExecutor(workers) as pool:
         stripped = sum(pool.map(place, chosen))
     lprojs = english_lprojs()
     # an identity of this image, new at every build: var_store keeps LaunchServices' database across boots only while the
