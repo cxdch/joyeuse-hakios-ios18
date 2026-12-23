@@ -29,23 +29,92 @@
 
 #include "board/gl.h"
 
-#define QUARTZCORE      0x18470f000UL           /* its mach header */
-#define NAMES           0x1e7311c58UL           /* the functions' names, one pointer each */
-#define NAMES_COUNT     106
-#define GLES_VTABLE     0x1ef984eb8UL           /* CA::OGL::GLESContext's virtual functions */
-#define GLES_MAKE       0x1848f968cUL           /* its constructor (this, EAGLContext *) */
-#define FLAGS_CHANGED   0x18488ef40UL
-#define FLAGS           0x1eb38328cUL
-#define ZONE_ONCE       0x1ed834c88UL
-#define ZONE_MAKE       0x1847f84c8UL
-#define ZONE            0x1ed836630UL
+struct ca18_check {
+	uintptr_t at;
+	uint32_t word;
+};
+
+struct ca18_profile {
+	const char *version;
+	uintptr_t quartzcore;           /* its mach header */
+	uintptr_t names;                /* the functions' names, one pointer each */
+	unsigned names_count;
+	uintptr_t gles_vtable;          /* CA::OGL::GLESContext's virtual functions */
+	uintptr_t gles_make;            /* its constructor (this, EAGLContext *) */
+	uintptr_t flags_changed;
+	uintptr_t flags;
+	uintptr_t zone_once;
+	uintptr_t zone_make;
+	uintptr_t zone;
+	uintptr_t fn_supported;
+	uintptr_t fn_uniform;
+	uintptr_t renderer_a;
+	uintptr_t slot_a;
+	uintptr_t renderer_b;
+	uintptr_t slot_b;
+	struct ca18_check looked_at[7];
+};
+
+static const struct ca18_profile profiles[] = {
+	{
+		/* iOS 18.7.8 (22H352, iPhone11,8 arm64e) */
+		.version = "18.7.8",
+		.quartzcore = 0x18470f000UL,
+		.names = 0x1e7311c58UL,
+		.names_count = 106,
+		.gles_vtable = 0x1ef984eb8UL,
+		.gles_make = 0x1848f968cUL,
+		.flags_changed = 0x18488ef40UL,
+		.flags = 0x1eb38328cUL,
+		.zone_once = 0x1ed834c88UL,
+		.zone_make = 0x1847f84c8UL,
+		.zone = 0x1ed836630UL,
+		.fn_supported = 0x18497fa10UL,
+		.fn_uniform = 0x18497b978UL,
+		.renderer_a = 0x18476d7c4UL,
+		.slot_a = 0x1ef97ce70UL,
+		.renderer_b = 0x1848c4908UL,
+		.slot_b = 0x1ef97e908UL,
+		.looked_at = {
+			{ 0x1848f968cUL, 0xd503237f }, { 0x18476d7c4UL, 0xd503237f }, { 0x1848c4908UL, 0xd503237f },
+			{ 0x18488ef40UL, 0xf9405008 }, { 0x18497fa10UL, 0xf9400808 }, { 0x18497fa1cUL, 0x7100d53f },
+			{ 0x18497b978UL, 0xd503237f },
+		},
+	},
+	{
+		/* iPadOS 18.7.12 (22H390, iPad7,11 plain arm64) */
+		.version = "18.7.12",
+		.quartzcore = 0x18433b000UL,
+		.names = 0x1e69c4d88UL,
+		.names_count = 106,
+		.gles_vtable = 0x1e69b4398UL,
+		.gles_make = 0x18450bc84UL,
+		.flags_changed = 0x1844a7378UL,
+		.flags = 0x1f3b1df6cUL,
+		.zone_once = 0x1f2a5c048UL,
+		.zone_make = 0x1844186a4UL,
+		.zone = 0x1f2a5d9f0UL,
+		.fn_supported = 0x184589794UL,
+		.fn_uniform = 0x184589800UL,
+		.renderer_a = 0x184395468UL,
+		.slot_a = 0x1e69ac490UL,
+		.renderer_b = 0x1844d9910UL,
+		.slot_b = 0x1e69adf28UL,
+		.looked_at = {
+			{ 0x18450bc84UL, 0xd10203ff }, { 0x184395468UL, 0xa9be4ff4 }, { 0x1844d9910UL, 0xa9bd57f6 },
+			{ 0x1844a7378UL, 0xf9405008 }, { 0x184589794UL, 0xf9400808 }, { 0x1845897a0UL, 0x7100d53f },
+			{ 0x184589800UL, 0xa9bc5ff8 },
+		},
+	},
+};
 
 void darwin_gl_function_values(void *context, unsigned function, unsigned index, size_t components, size_t count,
     const float *values);
 void darwin_gl_function_refused(unsigned function);
 
 static uintptr_t base;
-#define AT(address)     ((void *)(base + ((address) - QUARTZCORE)))
+static const struct ca18_profile *prof;
+#define AT(address)     ((void *)(base + ((address) - prof->quartzcore)))
 
 static void
 say(const char *format, ...)
@@ -71,10 +140,10 @@ zone_calloc(size_t size)
 	    (void *(*)(malloc_zone_t *, size_t, size_t, unsigned long long))dlsym(RTLD_DEFAULT, "malloc_type_zone_calloc");
 	malloc_zone_t *zone;
 
-	if (*(long *)AT(ZONE_ONCE) != -1) {
-		dispatch_once_f((dispatch_once_t *)AT(ZONE_ONCE), NULL, (dispatch_function_t)AT(ZONE_MAKE));
+	if (*(long *)AT(prof->zone_once) != -1) {
+		dispatch_once_f((dispatch_once_t *)AT(prof->zone_once), NULL, (dispatch_function_t)AT(prof->zone_make));
 	}
-	zone = *(malloc_zone_t **)AT(ZONE);
+	zone = *(malloc_zone_t **)AT(prof->zone);
 	return typed != NULL && zone != NULL ? typed(zone, 1, size, 3740020753ull) : calloc(1, size);
 }
 
@@ -104,7 +173,7 @@ make_renderer(char *server, int context_at, int renderer_at, bool first)
 	if (gl == NULL || (context = zone_calloc(2232)) == NULL) {
 		return NULL;
 	}
-	((void *(*)(void *, id))AT(GLES_MAKE))(context, gl);
+	((void *(*)(void *, id))AT(prof->gles_make))(context, gl);
 	renderer = zone_calloc(104);
 	scratch = malloc(0x40000);
 	if (renderer == NULL || scratch == NULL) {
@@ -122,11 +191,11 @@ make_renderer(char *server, int context_at, int renderer_at, bool first)
 	compared = first ? flags : *(uint32_t *)(server + 184);
 	before = *(uint32_t *)(context + 224);
 	*(uint32_t *)(context + 224) = flags;
-	*(uint32_t *)(context + 432) = *(uint32_t *)AT(FLAGS) | flags;
+	*(uint32_t *)(context + 432) = *(uint32_t *)AT(prof->flags) | flags;
 	if (((before ^ compared) & 0x2000200) != 0) {
-		((void (*)(void *))AT(FLAGS_CHANGED))(context);
+		((void (*)(void *))AT(prof->flags_changed))(context);
 	}
-	say("darwin-gl: 18.7.8: the window server %p draws with OpenGL ES\n", (void *)server);
+	say("darwin-gl: %s: the window server %p draws with OpenGL ES\n", prof->version, (void *)server);
 	return renderer;
 }
 
@@ -183,15 +252,15 @@ number_the_functions(void)
 {
 	static const char known[] = DARWIN_CA_FUNCTIONS DARWIN_CA_FUNCTIONS_18;
 	static uint8_t numbers[256];
-	const char *const *names = AT(NAMES);
+	const char *const *names = AT(prof->names);
 	unsigned found = 0;
 
 	memset(numbers, DARWIN_CA_COUNT, sizeof(numbers));
-	for (unsigned i = 0; i < NAMES_COUNT; i++) {
+	for (unsigned i = 0; i < prof->names_count; i++) {
 		const char *name = names[i];
 
 		if ((uintptr_t)name < base || (uintptr_t)name > base + 0x4000000 || strnlen(name, 4) != 3) {
-			say("darwin-gl: 18.7.8: function %u has no name\n", i);
+			say("darwin-gl: %s: function %u has no name\n", prof->version, i);
 			return false;
 		}
 		function_names[i] = name;
@@ -204,7 +273,7 @@ number_the_functions(void)
 		}
 	}
 	darwin_gl_function_numbers(numbers);
-	say("darwin-gl: 18.7.8: %u of CoreAnimation's %u functions are known by name\n", found, NAMES_COUNT);
+	say("darwin-gl: %s: %u of CoreAnimation's %u functions are known by name\n", prof->version, found, prof->names_count);
 	return true;
 }
 
@@ -218,11 +287,11 @@ replace(const char *what, uintptr_t slot, uintptr_t expected, void *ours)
 	void *original = (void *)*entry;
 
 	if (original != AT(expected)) {
-		say("darwin-gl: 18.7.8: %s: found %p, expected %p; left alone\n", what, original, AT(expected));
+		say("darwin-gl: %s: %s: found %p, expected %p; left alone\n", prof->version, what, original, AT(expected));
 		return NULL;
 	}
 	if (vm_protect(mach_task_self(), page, vm_page_size, FALSE, VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS) {
-		say("darwin-gl: 18.7.8: %s: the table cannot be written\n", what);
+		say("darwin-gl: %s: %s: the table cannot be written\n", prof->version, what);
 		return NULL;
 	}
 	*entry = (uintptr_t)ours;
@@ -233,13 +302,6 @@ replace(const char *what, uintptr_t slot, uintptr_t expected, void *ours)
 static void
 image_added(const struct mach_header *header, intptr_t slide)
 {
-	static const struct {
-		uintptr_t at;
-		uint32_t word;
-	} looked_at[] = {
-		{ GLES_MAKE, 0xd503237f }, { 0x18476d7c4, 0xd503237f }, { 0x1848c4908, 0xd503237f }, { FLAGS_CHANGED, 0xf9405008 },
-		{ 0x18497fa10, 0xf9400808 }, { 0x18497fa1c, 0x7100d53f }, { 0x18497b978, 0xd503237f },
-	};
 	static bool done;
 	Dl_info info;
 
@@ -249,27 +311,41 @@ image_added(const struct mach_header *header, intptr_t slide)
 	}
 	done = true;
 	base = (uintptr_t)header;
-	for (unsigned i = 0; i < sizeof(looked_at) / sizeof(looked_at[0]); i++) {
-		if (*(uint32_t *)AT(looked_at[i].at) != looked_at[i].word) {
-			say("darwin-gl: QuartzCore is not 18.7.8's (%#lx: %08x); left alone\n", looked_at[i].at, *(uint32_t *)AT(looked_at[i].at));
-			return;
+	prof = NULL;
+	for (unsigned p = 0; p < sizeof(profiles) / sizeof(profiles[0]); p++) {
+		const struct ca18_profile *cand = &profiles[p];
+		bool ok = true;
+
+		for (unsigned i = 0; i < sizeof(cand->looked_at) / sizeof(cand->looked_at[0]); i++) {
+			if (*(uint32_t *)(base + (cand->looked_at[i].at - cand->quartzcore)) != cand->looked_at[i].word) {
+				ok = false;
+				break;
+			}
 		}
+		if (ok) {
+			prof = cand;
+			break;
+		}
+	}
+	if (prof == NULL) {
+		say("darwin-gl: QuartzCore is not a known 18.7.x build; left alone\n");
+		return;
 	}
 	if (!number_the_functions()) {
 		return;
 	}
 	/* the originals first: the window server may ask from another thread as soon as an entry is ours */
-	orig_function_supported = (int (*)(void *))AT(0x18497fa10);
-	orig_function_uniform = (void (*)(void *, unsigned, size_t, size_t, const float *))AT(0x18497b978);
-	orig_renderer_a = (void *(*)(char *))AT(0x18476d7c4);
-	orig_renderer_b = (void *(*)(char *))AT(0x1848c4908);
-	if (!replace("function_supported", GLES_VTABLE + 0x3d8, 0x18497fa10, (void *)my_function_supported) ||
-	    !replace("function_uniform", GLES_VTABLE + 0x3e8, 0x18497b978, (void *)my_function_uniform)) {
+	orig_function_supported = (int (*)(void *))AT(prof->fn_supported);
+	orig_function_uniform = (void (*)(void *, unsigned, size_t, size_t, const float *))AT(prof->fn_uniform);
+	orig_renderer_a = (void *(*)(char *))AT(prof->renderer_a);
+	orig_renderer_b = (void *(*)(char *))AT(prof->renderer_b);
+	if (!replace("function_supported", prof->gles_vtable + 0x3d8, prof->fn_supported, (void *)my_function_supported) ||
+	    !replace("function_uniform", prof->gles_vtable + 0x3e8, prof->fn_uniform, (void *)my_function_uniform)) {
 		return;
 	}
-	say("darwin-gl: 18.7.8: the window server's renderer: %s, %s\n",
-	    replace("renderer (a)", 0x1ef97ce70, 0x18476d7c4, (void *)my_renderer_a) ? "ours" : "NOT OURS",
-	    replace("renderer (b)", 0x1ef97e908, 0x1848c4908, (void *)my_renderer_b) ? "ours" : "NOT OURS");
+	say("darwin-gl: %s: the window server's renderer: %s, %s\n", prof->version,
+	    replace("renderer (a)", prof->slot_a, prof->renderer_a, (void *)my_renderer_a) ? "ours" : "NOT OURS",
+	    replace("renderer (b)", prof->slot_b, prof->renderer_b, (void *)my_renderer_b) ? "ours" : "NOT OURS");
 }
 
 __attribute__((constructor)) static void
