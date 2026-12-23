@@ -328,11 +328,16 @@ class Volume:
         for node in files:
             node.size = os.path.getsize(node.source)
         forks = iter(())
+        pool = None
         if self.compress:
-            # compressed by as many processes as there are processors, taken in the files' order
-            pool = concurrent.futures.ProcessPoolExecutor()
-            forks = pool.map(compressed_fork, [n.source for n in files if n.size > 0 and not self.is_plain(n)],
-                             chunksize=16)
+            jobs = int(os.environ.get('APFS_JOBS') or 0)
+            sources = [n.source for n in files if n.size > 0 and not self.is_plain(n)]
+            if jobs == 1:
+                forks = (compressed_fork(s) for s in sources)
+            else:
+                # compressed by as many processes as there are processors (or APFS_JOBS), taken in the files' order
+                pool = concurrent.futures.ProcessPoolExecutor(max_workers=jobs or None)
+                forks = pool.map(compressed_fork, sources, chunksize=16)
         for node in files:
             if node.size == 0:
                 continue
@@ -349,7 +354,7 @@ class Volume:
                     self.decmpfs[node.oid] = (struct.pack('<IIQ', DECMPFS_MAGIC, DECMPFS_ZLIB_RSRC, node.size), sid)
                     continue
             self.data[node.oid] = ('file', node.source, node.size)
-        if self.compress:
+        if pool is not None:
             pool.shutdown()
 
     def is_plain(self, node):

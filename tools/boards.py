@@ -277,10 +277,10 @@ def shown(path):
 
 
 def board_files():
-    """Every device package's board file, arch/arm64/boot/dts/'s first (the template is not a board)."""
+    """Every device package's board file, DARWIN_DEVICES/--devices overriding arch/arm64/boot/dts/ (the template is not a board)."""
     seen = {}
     old = ROOT / OLD_DEVICES
-    for directory in [DEVICES] + ([old] if old.is_dir() and old != DEVICES else []) + MORE_DEVICES:
+    for directory in MORE_DEVICES + [DEVICES] + ([old] if old.is_dir() and old != DEVICES else []):
         for path in sorted(Path(directory).glob('*/board.dts')):
             if not path.parent.name.startswith(('_', '.')):
                 seen.setdefault(path.parent.name, path)

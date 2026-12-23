@@ -155,12 +155,19 @@ compile() {		# compile SOURCE OBJECT [FLAGS]: only when the object is older than
 	fi
 	$CC $CFLAGS "$@" -MMD -MF "$obj.d" -c "$src" -o "$obj" 2> "$obj.err" || rm -f "$obj"
 }
-for f in $DRIVER; do compile src/ath10k/$f.c obj/ath10k_$f.o $DFLAGS & done
+run_compile() {
+	if [ "${JOBS:-}" = 1 ]; then
+		compile "$@"
+	else
+		compile "$@" &
+	fi
+}
+for f in $DRIVER; do run_compile src/ath10k/$f.c obj/ath10k_$f.o $DFLAGS; done
 ATH_COMMON="main regd key hw dfs_pattern_detector dfs_pri_detector"
-for f in $ATH_COMMON; do compile src/$f.c obj/ath_$f.o $DFLAGS & done
+for f in $ATH_COMMON; do run_compile src/$f.c obj/ath_$f.o $DFLAGS; done
 # the layer's own files that are not ath11k's (lx_bus.c is ath11k's bus), and ath10k's bus here (kernel/lx/src10)
 LX="$W/src/lx_base.c $W/src/lx_80211.c $W/src/lx_wpa.c $W/src10/lx_snoc.c"
-for f in $LX; do compile "$f" obj/lx_$(basename "$f" .c).o $DFLAGS -I$W/src -I$W/src10 & done
+for f in $LX; do run_compile "$f" obj/lx_$(basename "$f" .c).o $DFLAGS -I$W/src -I$W/src10; done
 wait
 bad=
 for f in obj/*.err; do
