@@ -54,10 +54,12 @@ if [ "$(cat src/.release 2>/dev/null)" != "$VERSION $SHA256" ]; then
 	mkdir unpacked
 	# ath10k and what of drivers/net/wireless/ath it uses: the common Atheros code (ath.h, the regulatory
 	# domains, DFS's pattern detector), which Linux builds as its own module, ath.ko
-	tar xJf linux-$VERSION.tar.xz -C unpacked --strip-components=1 linux-$VERSION/$ATH/ath10k \
-		$(for f in ath.h reg.h regd.h regd_common.h regd.c main.c key.c hw.c debug.c dfs_pattern_detector.h \
-			dfs_pattern_detector.c dfs_pri_detector.h dfs_pri_detector.c spectral_common.h testmode_i.h trace.h; do
-			echo linux-$VERSION/$ATH/$f; done)
+	ATH_EXTRACT=("linux-$VERSION/$ATH/ath10k")
+	for f in ath.h reg.h regd.h regd_common.h regd.c main.c key.c hw.c debug.c dfs_pattern_detector.h \
+		dfs_pattern_detector.c dfs_pri_detector.h dfs_pri_detector.c spectral_common.h testmode_i.h trace.h; do
+		ATH_EXTRACT+=("linux-$VERSION/$ATH/$f")
+	done
+	tar xJf "linux-$VERSION.tar.xz" -C unpacked --strip-components=1 "${ATH_EXTRACT[@]}"
 	# every file must say itself that it may be used so: the licence is checked, not assumed
 	for f in unpacked/$ATH/ath10k/*.[ch] unpacked/$ATH/*.[ch]; do
 		case "$(head -6 "$f")" in
@@ -77,22 +79,23 @@ fi
 W=$ROOT/kernel/lx
 
 # --- FreeBSD's LinuxKPI and the kernel headers under it, with our patches on top. When the patches
-# change, the tree is taken from the archive again (as components/metal/tools/mk-mesa.sh does with Mesa's).
+# change, the tree is taken from the archive again (as graphics/arcturus/tools/mk-mesa.sh does with Mesa's).
 FREEBSD=15.1
 FREEBSD_SHA256=cf5762da53fd52e1eaf0f9ceee9bf58cbe314c821031d0d9ffa76823185a89e1
-FSYS="compat/linuxkpi sys arm64/include net net80211 netinet netinet6 vm kern tools libkern ddb
+FSYS=(compat/linuxkpi sys arm64/include net net80211 netinet netinet6 vm kern tools libkern ddb
 	security fs/pseudofs crypto opencrypto geom bsm isa cam rpc xdr x86/include ofed/include
 	dev/pci dev/ofw dev/fdt dev/acpica dev/usb dev/iicbus dev/backlight
-	contrib/ck/include contrib/dev/acpica/include contrib/libnv"
+	contrib/ck/include contrib/dev/acpica/include contrib/libnv)
 PATCHES=$(cat "$W"/patches/*.patch 2>/dev/null | "${SHA256SUM[@]}" | cut -d' ' -f1)
 if [ "$(cat freebsd/.release 2>/dev/null)" != "$FREEBSD $FREEBSD_SHA256 $PATCHES" ]; then
-	[ -f freebsd-$FREEBSD-src.txz ] || curl -sL --fail -o freebsd-$FREEBSD-src.txz \
-		https://download.freebsd.org/releases/amd64/$FREEBSD-RELEASE/src.txz
+	[ -f "freebsd-$FREEBSD-src.txz" ] || curl -sL --fail -o "freebsd-$FREEBSD-src.txz" \
+		"https://download.freebsd.org/releases/amd64/$FREEBSD-RELEASE/src.txz"
 	sha256_check "$FREEBSD_SHA256" "freebsd-$FREEBSD-src.txz"
 	rm -rf freebsd gen obj
 	mkdir freebsd
-	tar xJf freebsd-$FREEBSD-src.txz -C freebsd --strip-components=2 usr/src/COPYRIGHT \
-		$(for d in $FSYS; do echo usr/src/sys/$d; done)
+	FSYS_EXTRACT=(usr/src/COPYRIGHT)
+	for d in "${FSYS[@]}"; do FSYS_EXTRACT+=("usr/src/sys/$d"); done
+	tar xJf "freebsd-$FREEBSD-src.txz" -C freebsd --strip-components=2 "${FSYS_EXTRACT[@]}"
 	for p in "$W"/patches/*.patch; do
 		[ -f "$p" ] && patch -s --no-backup-if-mismatch -d freebsd -p1 < "$p"
 	done
@@ -123,20 +126,20 @@ fi
 # --- compile: the driver's files that are built so far, and ours
 # (snoc.c, the bus, is compiled as part of kernel/lx/src10/lx_snoc.c, which stands where the device tree and the
 # platform bus would and calls the driver's probe itself)
-DRIVER="core hw ce htc htt htt_rx htt_tx txrx mac wmi wmi-tlv qmi qmi_wlfw_v01 bmi p2p"
+DRIVER=(core hw ce htc htt htt_rx htt_tx txrx mac wmi wmi-tlv qmi qmi_wlfw_v01 bmi p2p)
 export IPHONEOS_DEPLOYMENT_TARGET=16.5
-CC="clang -target arm64-apple-darwin"
+CC=(clang -target arm64-apple-darwin)
 LD=$XNUDEPS/host/bin/ld64
 [ -x "$LD" ] || LD=$THEOS/toolchain/linux/iphone/bin/ld       # (before kernel/build.sh has made the wrapper)
-CFLAGS="-mkernel -mgeneral-regs-only -fno-builtin -fno-common -ffreestanding -fno-strict-aliasing
+CFLAGS=(-mkernel -mgeneral-regs-only -fno-builtin -fno-common -ffreestanding -fno-strict-aliasing
 	-funsigned-char -nostdinc -std=gnu17 -O2 -g -Wno-everything
 	-Werror=implicit-function-declaration -Werror=int-conversion
 	-D__FreeBSD__=15 -D_KERNEL -DKLD_MODULE -DHAVE_KERNEL_OPTION_HEADERS -include opt_global.h
-	-I$W/include -Igen -I$S -I$S/contrib/ck/include
-	-I$S/compat/linuxkpi/common/include -I$S/compat/linuxkpi/dummy/include
-	-include $S/compat/linuxkpi/common/include/linux/kconfig.h -DLINUXKPI_VERSION=70000"
-DFLAGS="-Isrc/ath10k -Isrc -include $W/include/lx_prelude.h -DCONFIG_ATH10K_SNOC -DCONFIG_ATH10K_DEBUG
-	-DKBUILD_MODNAME=\"ath10k\""
+	"-I$W/include" -Igen "-I$S" "-I$S/contrib/ck/include"
+	"-I$S/compat/linuxkpi/common/include" "-I$S/compat/linuxkpi/dummy/include"
+	-include "$S/compat/linuxkpi/common/include/linux/kconfig.h" -DLINUXKPI_VERSION=70000)
+DFLAGS=(-Isrc/ath10k -Isrc -include "$W/include/lx_prelude.h" -DCONFIG_ATH10K_SNOC -DCONFIG_ATH10K_DEBUG
+	'-DKBUILD_MODNAME="ath10k"')
 # two headers are the kernel's: what it offers this object (kernel/lx/include/lx_os.h), and its QMI
 # helpers (kernel/lx/include/linux/soc/qcom/qmi.h)
 KH=$XNU_SRC/bsd/sys/board
@@ -144,16 +147,20 @@ KH=$XNU_SRC/bsd/sys/board
 for h in lx qmi; do
 	[ -f "$KH/$h.h" ] || { echo "lx/build-ath10k.sh: the kernel tree has no bsd/sys/board/$h.h (kernel/build.sh first)" >&2; exit 1; }
 done
-DFLAGS="$DFLAGS -DLX_DARWIN_LX_H=\"$KH/lx.h\" -DLX_DARWIN_QMI_H=\"$KH/qmi.h\""
+DFLAGS+=("-DLX_DARWIN_LX_H=\"$KH/lx.h\"" "-DLX_DARWIN_QMI_H=\"$KH/qmi.h\"")
 mkdir -p obj out
 rm -f obj/*.err
 compile() {		# compile SOURCE OBJECT [FLAGS]: only when the object is older than anything it was made of
 	local src=$1 obj=$2
+	local -a deps=()
 	shift 2
-	if [ -f "$obj" ] && [ -f "$obj.d" ] && [ -z "$(find $(sed -e 's/^[^:]*://' -e 's/\\$//' "$obj.d") "$0" -newer "$obj" 2>/dev/null | head -1)" ]; then
-		return
+	if [ -f "$obj" ] && [ -f "$obj.d" ]; then
+		read -r -a deps < <(sed -e 's/^[^:]*://' -e 's/\\$//' "$obj.d" | tr '\n' ' ')
+		if [ "${#deps[@]}" -gt 0 ] && [ -z "$(find "${deps[@]}" "$0" -newer "$obj" 2>/dev/null | head -1)" ]; then
+			return
+		fi
 	fi
-	$CC $CFLAGS "$@" -MMD -MF "$obj.d" -c "$src" -o "$obj" 2> "$obj.err" || rm -f "$obj"
+	"${CC[@]}" "${CFLAGS[@]}" "$@" -MMD -MF "$obj.d" -c "$src" -o "$obj" 2> "$obj.err" || rm -f "$obj"
 }
 run_compile() {
 	if [ "${JOBS:-}" = 1 ]; then
@@ -162,19 +169,22 @@ run_compile() {
 		compile "$@" &
 	fi
 }
-for f in $DRIVER; do run_compile src/ath10k/$f.c obj/ath10k_$f.o $DFLAGS; done
-ATH_COMMON="main regd key hw dfs_pattern_detector dfs_pri_detector"
-for f in $ATH_COMMON; do run_compile src/$f.c obj/ath_$f.o $DFLAGS; done
+for f in "${DRIVER[@]}"; do run_compile "src/ath10k/$f.c" "obj/ath10k_$f.o" "${DFLAGS[@]}"; done
+ATH_COMMON=(main regd key hw dfs_pattern_detector dfs_pri_detector)
+for f in "${ATH_COMMON[@]}"; do run_compile "src/$f.c" "obj/ath_$f.o" "${DFLAGS[@]}"; done
 # the layer's own files that are not ath11k's (lx_bus.c is ath11k's bus), and ath10k's bus here (kernel/lx/src10)
-LX="$W/src/lx_base.c $W/src/lx_80211.c $W/src/lx_wpa.c $W/src10/lx_snoc.c"
-for f in $LX; do run_compile "$f" obj/lx_$(basename "$f" .c).o $DFLAGS -I$W/src -I$W/src10; done
+LX=("$W/src/lx_base.c" "$W/src/lx_80211.c" "$W/src/lx_wpa.c" "$W/src10/lx_snoc.c")
+for f in "${LX[@]}"; do run_compile "$f" "obj/lx_$(basename "$f" .c).o" "${DFLAGS[@]}" "-I$W/src" "-I$W/src10"; done
 wait
 bad=
 for f in obj/*.err; do
 	[ -s "$f" ] && [ ! -f "${f%.err}" ] && { echo "--- $(basename "$f" .o.err)"; grep -m6 -A3 "error:" "$f"; bad=1; }
 done
 [ -z "$bad" ] || exit 1
-OBJECTS=$(for f in $DRIVER; do echo obj/ath10k_$f.o; done; for f in $ATH_COMMON; do echo obj/ath_$f.o; done; for f in $LX; do echo obj/lx_$(basename "$f" .c).o; done)
+OBJECTS=()
+for f in "${DRIVER[@]}"; do OBJECTS+=("obj/ath10k_$f.o"); done
+for f in "${ATH_COMMON[@]}"; do OBJECTS+=("obj/ath_$f.o"); done
+for f in "${LX[@]}"; do OBJECTS+=("obj/lx_$(basename "$f" .c).o"); done
 
 # --- tie it all into one object. What it then still wants is one of three things: a call of the
 # kernel's (board/lx.h; the QMI helpers; the handful of C library functions XNU has under the same
@@ -183,7 +193,7 @@ OBJECTS=$(for f in $DRIVER; do echo obj/ath10k_$f.o; done; for f in $ATH_COMMON;
 # missing ends the build.
 KERNEL="memcmp memcpy memmove memset strcmp strncmp strlen strchr strrchr strlcpy strlcat bzero
 	snprintf vsnprintf __stack_chk_fail __stack_chk_guard"
-$LD -r -arch arm64 $OBJECTS -o out/all.o 2> out/ld.err || { cat out/ld.err; exit 1; }
+"$LD" -r -arch arm64 "${OBJECTS[@]}" -o out/all.o 2> out/ld.err || { cat out/ld.err; exit 1; }
 # (llvm's tools by their own names; on a Mac without them in PATH, the Command Line Tools' through xcrun)
 NM=$(command -v llvm-nm || xcrun -f llvm-nm 2> /dev/null) || { echo "lx/build-ath10k.sh: no llvm-nm" >&2; exit 1; }
 SIZE=$(command -v llvm-size || xcrun -f llvm-size 2> /dev/null) || { echo "lx/build-ath10k.sh: no llvm-size" >&2; exit 1; }
@@ -191,24 +201,24 @@ SIZE=$(command -v llvm-size || xcrun -f llvm-size 2> /dev/null) || { echo "lx/bu
 : > out/stubs.txt
 : > out/stubs.s
 missing=
-for s in $(cat out/undefined.txt); do
-	case " $(echo $KERNEL) " in *" $s "*) continue ;; esac
+while IFS= read -r s; do
+	case " $KERNEL " in *" $s "*) continue ;; esac
 	case $s in
 	lx_os_*|qmi_*|darwin_qmi_*|section\$*) continue ;;
 	ath10k_*|__ath10k_*|ath_*) ;;
 	*) echo "lx/build-ath10k.sh: nothing defines $s" >&2; missing=1; continue ;;
 	esac
-	echo $s >> out/stubs.txt
+	echo "$s" >> out/stubs.txt
 	printf '\t.globl _%s\n_%s:\n\tadrp x0, 1f@PAGE\n\tadd x0, x0, 1f@PAGEOFF\n\tb _lx_stub\n\t.cstring\n1:\t.asciz "%s"\n\t.text\n\t.p2align 2\n' \
-		$s $s $s >> out/stubs.s
-done
+		"$s" "$s" "$s" >> out/stubs.s
+done < out/undefined.txt
 [ -z "$missing" ] || exit 1
-$CC -c out/stubs.s -o out/stubs.o
+"${CC[@]}" -c out/stubs.s -o out/stubs.o
 # four names are shown: where the kernel enters (lx_prepare(), lx_start(), lx_stop() and lx_transmit() of board/lx.h)
 printf '_lx_prepare\n_lx_start\n_lx_stop\n_lx_transmit\n' > out/exported.txt
-$LD -r -arch arm64 -exported_symbols_list out/exported.txt out/all.o out/stubs.o -o out/ath10k.o 2> out/ld.err ||
+"$LD" -r -arch arm64 -exported_symbols_list out/exported.txt out/all.o out/stubs.o -o out/ath10k.o 2> out/ld.err ||
 	{ cat out/ld.err; exit 1; }
 rm -f out/all.o
 echo "lx/build-ath10k.sh: out/ath10k.o: $("$SIZE" out/ath10k.o | awk 'NR == 2 { print $1 + $2 }') bytes of code and data from" \
-	"$(echo $DRIVER | wc -w) of the driver's files; $(wc -l < out/stubs.txt) functions of the others are stubs (out/stubs.txt);" \
+	"${#DRIVER[@]} of the driver's files; $(wc -l < out/stubs.txt) functions of the others are stubs (out/stubs.txt);" \
 	"asks the kernel for $("$NM" -u --format=just-symbols out/ath10k.o | grep -vc 'section\$') names"

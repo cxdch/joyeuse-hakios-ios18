@@ -37,7 +37,7 @@ fb_command(char *cmd)
 					n++;
 				}
 				live->line[n] = 0;
-				__asm__ volatile ("dmb ish");
+				__asm__ volatile ("dmb ish" ::: "memory");
 				*(volatile uint64_t *)&live->said = live->said + 1;
 				fb_reply("OKAY", "");
 			}

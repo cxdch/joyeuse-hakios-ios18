@@ -145,7 +145,7 @@ get(const struct peripheral *p, uint8_t reg, uint8_t *bytes, uint32_t count)
 			return true;
 		}
 	}
-	say("backlight: reading %#04x of %s: %s\n", reg, p->name, problem);
+	say("backlight: reading 0x%02x of %s: %s\n", reg, p->name, problem);
 	return false;
 }
 
@@ -188,12 +188,12 @@ put(uint8_t reg, uint8_t value)
 		}
 	}
 	if (problem != NULL) {
-		say("backlight: %#04x <- %#04x: %s\n", reg, value, problem);
+		say("backlight: 0x%02x <- 0x%02x: %s\n", reg, value, problem);
 		give_up("a write that failed");
 		return false;
 	}
 	if (reg != 0x65 && (!get(&sink, reg, &back, 1) || back != value)) {
-		say("backlight: %#04x <- %#04x, but it reads %#04x\n", reg, value, back);
+		say("backlight: 0x%02x <- 0x%02x, but it reads 0x%02x\n", reg, value, back);
 		give_up("a register that did not read back as written");
 		return false;
 	}

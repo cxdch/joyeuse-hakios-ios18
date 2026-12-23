@@ -331,7 +331,7 @@ again(struct bus *b, uint8_t reg, unsigned tries)
 	bus_again++;
 	if (bus_again_said < 8) {
 		bus_again_said++;
-		say("speaker: register %#04x on %s was not acknowledged: again (%u of %u)\n", reg, b->name, tries + 1, BUS_TRIES - 1);
+		say("speaker: register 0x%02x on %s was not acknowledged: again (%u of %u)\n", reg, b->name, tries + 1, BUS_TRIES - 1);
 	}
 	wait_ms(1 + tries);
 	return true;
@@ -416,7 +416,7 @@ put(uint8_t reg, uint8_t value)
 		return false;
 	}
 	if (!reg_write_on(bus, reg, value)) {
-		say("speaker: %#04x <- %#04x NOT ACKNOWLEDGED\n", reg, value);
+		say("speaker: 0x%02x <- 0x%02x NOT ACKNOWLEDGED\n", reg, value);
 		give_up("a write was not acknowledged");
 		return false;
 	}
@@ -427,7 +427,7 @@ put(uint8_t reg, uint8_t value)
 		return true;            /* (page 2, the digital volume, reads back 0 until the whole of it is written: not checked) */
 	}
 	if (!reg_read_on(bus, reg, &back) || back != value) {
-		say("speaker: %#04x <- %#04x, reads %#04x: NOT AS WRITTEN\n", reg, value, back);
+		say("speaker: 0x%02x <- 0x%02x, reads 0x%02x: NOT AS WRITTEN\n", reg, value, back);
 		give_up("a register did not read back as written");
 		return false;
 	}
@@ -500,7 +500,7 @@ find(void)
 	for (unsigned i = 0; i < 2; i++) {
 		if ((reg_write_once(&buses[i], TAS_PAGE, 0) || reg_write_once(&buses[i], TAS_PAGE, 0)) && reg_read_on(&buses[i], TAS_REV_ID, &rev)) {
 			bus = &buses[i];
-			say("speaker: the TAS2562 answers at %#x on %s (revision %#04x)\n", AMP_ADDRESS, bus->name, rev);
+			say("speaker: the TAS2562 answers at %#x on %s (revision 0x%02x)\n", AMP_ADDRESS, bus->name, rev);
 			return true;
 		}
 		say("speaker: nobody at %#x on %s\n", AMP_ADDRESS, buses[i].name);
