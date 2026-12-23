@@ -218,7 +218,7 @@ public:
     std::vector<DrawSeen> drawsSeen();
 
     // what the kernel says about this GPU, for the fake to say the same and for a test to check it does
-    static constexpr uint64_t kChipId = 0x06030500;      // dt qcom,chipid: an A635-family part, "Adreno 7c+ Gen 3" to Mesa
+    static constexpr uint64_t kChipId = a6xx::kChipId;   // dt qcom,chipid: A635 by default, A618 with ARCTURUS_ENGINE_A618
     static constexpr uint64_t kSpeedBin = 0x75;          // the phone's fuse value above the chip id, as the probe read it
                                                          // (0x7506030500 on 28 October); Mesa's named row for this part
     static constexpr uint64_t kGmemBytes = 512 * 1024;

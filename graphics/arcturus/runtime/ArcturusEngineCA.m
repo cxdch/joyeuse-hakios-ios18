@@ -3416,7 +3416,11 @@ hm_shared_cache_parent(const char *dir)
 	}
 	/* Without this the device inherits _MTLDevice's own name, "Apple GPU": true of the code, false of the hardware.
 	 * The chip id is asked of the kernel (arcturus-engine reads it off the GPU's parameters), not written down. */
+#ifdef ARCTURUS_ENGINE_A618
+	_name = [[NSString alloc] initWithFormat:@"Adreno 618 (Arcturus Engine 2.0, chip %#llx)", (unsigned long long)arcturus_engine_gpu_id(_gpu)];
+#else
 	_name = [[NSString alloc] initWithFormat:@"Adreno 642L (Arcturus Engine 2.0, chip %#llx)", (unsigned long long)arcturus_engine_gpu_id(_gpu)];
+#endif
 	/* The struct -targetDeviceInfo answers by pointer, filled once here where nobody can have asked yet: the name
 	 * with its spaces removed is Apple's own rule for a device that does not answer, and the bytes are copied into
 	 * the object because the pointer is handed out for as long as the device lives. */
@@ -7807,7 +7811,11 @@ hm_gmem_on(void)
 	if (on < 0) {
 		char val[64] = "";
 
+#ifdef ARCTURUS_ENGINE_A618
+		on = 0; /* a618 needs CP_REG_WRITE tracking for RB_RENDER_CNTL in the binning pass; override with metal_gmem=1 */
+#else
 		on = 1;
+#endif
 		if (hm_boot_arg_value("metal_gmem=", val, sizeof(val))) {
 			on = atoi(val) != 0;
 		}
@@ -7826,7 +7834,11 @@ hm_binning_on(void)
 	if (on < 0) {
 		char val[64] = "";
 
+#ifdef ARCTURUS_ENGINE_A618
+		on = 0;
+#else
 		on = 1;
+#endif
 		if (hm_boot_arg_value("metal_gmem_binning=", val, sizeof(val))) {
 			on = atoi(val) != 0;
 		}
@@ -7935,7 +7947,11 @@ hm_gmem_draws(void)
 	if (draws < 0) {
 		char val[64] = "";
 
+#ifdef ARCTURUS_ENGINE_A618
+		draws = 0; /* GMEM stays off by default on A618; override with metal_gmem_draws=N */
+#else
 		draws = 32;
+#endif
 		if (hm_boot_arg_value("metal_gmem_draws=", val, sizeof(val))) {
 			draws = atoi(val);
 		}

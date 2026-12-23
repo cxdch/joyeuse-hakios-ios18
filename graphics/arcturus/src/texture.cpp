@@ -505,6 +505,7 @@ std::shared_ptr<Texture> Texture::make(Gpu& gpu, const TextureDesc& desc, std::s
             if (staging == nullptr) return nullptr;
         }
         fd_dev_id id{};
+        id.gpu_id = a6xx::kGpuId;
         id.chip_id = a6xx::kChipId;
         const struct ::fd_dev_info* dev = ::fd_dev_info_raw(&id);
         fdl_layout l{};
@@ -1459,9 +1460,10 @@ bool makeSampler(const SamplerDesc& d, Sampler* out, std::string* why) {
     if (d.minFilter > 2 || d.magFilter > 2) {
         return refuse(why, "sampler filters min " + n(d.minFilter) + " mag " + n(d.magFilter) + ": Nearest (0), Linear (1) or bicubic (2)");
     }
-    // bicubic is the TP's own cubic filter, which this chip has (freedreno_devices.py a6xx_gen4 has_tex_filter_cubic;
-    // turnip's VK_FILTER_CUBIC_EXT, tu6_tex_filter)
-    auto filter = [](uint32_t m) { return m == 2 ? A6XX_TEX_CUBIC : m == 1 ? A6XX_TEX_LINEAR : A6XX_TEX_NEAREST; };
+    // bicubic is the TP's own cubic filter (a6xx_gen3+/a6xx_gen4 has_tex_filter_cubic; fall back to linear on gen1/a618)
+    auto filter = [](uint32_t m) {
+        return m == 2 ? (a6xx::kHasTexFilterCubic ? A6XX_TEX_CUBIC : A6XX_TEX_LINEAR) : m == 1 ? A6XX_TEX_LINEAR : A6XX_TEX_NEAREST;
+    };
     f.min = filter(d.minFilter);
     f.mag = filter(d.magFilter);
     // MTLSamplerMipFilter: NotMipmapped 0 ("sampled as if it only had a single mipmap level", MTLSampler.h) is Gallium's

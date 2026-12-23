@@ -10,17 +10,18 @@ RN=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 # shellcheck source=env.sh
 source "$RN/userland/env.sh"
 M=$IOS_REPO/graphics/arcturus
-export IOS_ARCH=arm64e
+export IOS_ARCH=${DARWIN_ARCH:-arm64e}
+A618_FLAGS=${A618:+-DARCTURUS_ENGINE_A618}
 mkdir -p "$OBJ"
 "$M/tools/mk-mesa.sh" > "$OBJ/mk-mesa.log" 2>&1 || { tail -20 "$OBJ/mk-mesa.log" >&2; exit 1; }
-make -s -C "$M" ios MESA=1 IOS_ARCH=$IOS_ARCH XNUDEPS="$XNUDEPS" -j"$(nproc)"
+make -s -C "$M" ios MESA=1 IOS_ARCH=$IOS_ARCH A618="${A618:-}" XNUDEPS="$XNUDEPS" -j"${JOBS:-$(nproc)}"
 TMPMK=$(mktemp /tmp/arcturus-mesa-libs.XXXXXX.mk)
 trap 'rm -f "$TMPMK"' EXIT
 printf 'include tools/compiler.mk\nprint:\n\t@echo $(ARCTURUS_ENGINE_IOS_MESA_LIBS)\n' > "$TMPMK"
 MESA_LIBS=$(make -s -C "$M" -f "$TMPMK" IOS_ARCH=$IOS_ARCH XNUDEPS="$XNUDEPS" print)
 # shellcheck disable=SC2086  # (DYN and MESA_LIBS are lists of words)
 $DYN -bundle -framework Foundation -framework IOKit -framework IOSurface -framework Metal -lobjc \
-	-I"$M/include" -I"$M/runtime" -o "$OBJ/ArcturusEngine" "$M/runtime/ArcturusEngineCA.m" "$M/runtime/ca_paths.c" "$M/out/ios/libarcturus-engine.a" $MESA_LIBS -lc++
+	$A618_FLAGS -I"$M/include" -I"$M/runtime" -o "$OBJ/ArcturusEngine" "$M/runtime/ArcturusEngineCA.m" "$M/runtime/ca_paths.c" "$M/out/ios/libarcturus-engine.a" $MESA_LIBS -lc++
 pac_strip "$OBJ/ArcturusEngine"
 "$LDID" -S "$OBJ/ArcturusEngine"
 SIZE=$(wc -c < "$OBJ/ArcturusEngine" | tr -d " ")    # (stat differs between a Mac's and GNU's, and either may come first)

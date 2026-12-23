@@ -27,8 +27,11 @@ namespace arcturus::engine::a6xx {
 // From Mesa's src/freedreno/common/freedreno_devices.py: the entry for chip_id ...06030500 ("Adreno 7c+ Gen 3", every
 // speedbin of the A635) is a6xx_base + a6xx_gen4 with num_ccu = 2.
 
+#ifndef ARCTURUS_ENGINE_A618
 inline constexpr uint32_t kChipId = 0x06030500;             // not-in-headers: freedreno_devices.py GPUId(chip_id=0x..06030500)
+inline constexpr uint32_t kGpuId = 0;                       // not-in-headers: this chip's row is found by chip id
 inline constexpr bool kHasLpac = true;                       // not-in-headers: freedreno_devices.py a6xx_gen4.has_lpac
+inline constexpr bool kHasTexFilterCubic = true;            // not-in-headers: freedreno_devices.py a6xx_gen4.has_tex_filter_cubic
 inline constexpr bool kSupportsDoubleThreadsize = true;      // not-in-headers: freedreno_devices.py a6xx_base.supports_double_threadsize
 // CP_LOAD_STATE6_0_NUM_UNIT for a shader (ST6_SHADER) is capped at this many instruction groups: Mesa's comment says
 // the blob allows 128 but 128 hangs this generation, so 127 it is (a longer shader is fetched past the preload).
@@ -39,6 +42,22 @@ inline constexpr uint32_t kCsSharedMemSize = 32 * 1024;      // not-in-headers: 
 inline constexpr uint32_t kThreadsizeBase = 64;              // not-in-headers: freedreno_devices.py A6xxGPUInfo default threadsize_base
 inline constexpr uint32_t kMaxWaves = 16;                    // not-in-headers: freedreno_devices.py A6xxGPUInfo default max_waves
 inline constexpr uint32_t kWaveGranularity = 2;              // not-in-headers: freedreno_devices.py, the A635 entry (wave_granularity)
+#else
+// The Adreno 618 (miatoll, SM7125): a6xx_base + a6xx_gen1 with num_ccu = 1 (freedreno_devices.py, the 615/616/618/619 row). No
+// LPAC, so no HLSQ_CS_CTRL_REG1 and no SP_CS_CNTL_0/1: they are not written. Build with -DARCTURUS_ENGINE_A618.
+inline constexpr uint32_t kChipId = 0x06010800;             // not-in-headers: dt qcom,chipid; drivers/board/adreno618.c
+inline constexpr uint32_t kGpuId = 618;                     // not-in-headers: freedreno_devices.py GPUId(618): that row is found by gpu_id
+inline constexpr bool kHasLpac = false;                     // not-in-headers: freedreno_devices.py a6xx_gen1 has no has_lpac
+inline constexpr bool kHasTexFilterCubic = false;           // not-in-headers: freedreno_devices.py a6xx_gen1 has no has_tex_filter_cubic
+inline constexpr bool kSupportsDoubleThreadsize = true;     // not-in-headers: freedreno_devices.py a6xx_base.supports_double_threadsize
+inline constexpr uint32_t kInstrCacheSize = 64;             // not-in-headers: freedreno_devices.py a6xx_gen1.instr_cache_size
+inline constexpr uint32_t kFibersPerSp = 128 * 16;          // not-in-headers: freedreno_devices.py, the 618 row (fibers_per_sp)
+inline constexpr uint32_t kNumSpCores = 1;                  // not-in-headers: freedreno_devices.py num_sp_cores = num_ccu
+inline constexpr uint32_t kCsSharedMemSize = 32 * 1024;     // not-in-headers: freedreno_devices.py, the 618 row (cs_shared_mem_size)
+inline constexpr uint32_t kThreadsizeBase = 64;             // not-in-headers: freedreno_devices.py A6xxGPUInfo default threadsize_base
+inline constexpr uint32_t kMaxWaves = 16;                   // not-in-headers: freedreno_devices.py A6xxGPUInfo default max_waves
+inline constexpr uint32_t kWaveGranularity = 2;             // not-in-headers: freedreno_devices.py, the 618 row (wave_granularity)
+#endif
 // ir3's "no register": regid(63, 0) = 63 << 2 | 0. The *CONSTID / *REGID fields take it for a value the shader does
 // not read (the work group size and offset constants, the linear local id), and it is what Mesa writes there.
 inline constexpr uint32_t kRegidNone = 0xfc;                 // not-in-headers: ir3/instr-a3xx.h INVALID_REG = regid(63, 0)
@@ -1392,6 +1411,7 @@ struct RegWrite {
 
 // Mesa's per-chip "magic" values, as its generated freedreno_devices.h has them for this chip (__info14, the entry every
 // A635 chip id maps to). Mesa does not know what most of them mean either; they are what the blob writes.
+#ifndef ARCTURUS_ENGINE_A618
 inline constexpr uint32_t kMagicPcPowerCntl = 1;                  // not-in-headers: freedreno_devices.h __info14 .magic.PC_POWER_CNTL
 inline constexpr uint32_t kMagicTpl1DbgEcoCntl = 0x05008000;      // not-in-headers: freedreno_devices.h __info14 .magic.TPL1_DBG_ECO_CNTL (83918848)
 inline constexpr uint32_t kMagicGrasDbgEcoCntl = 0;               // not-in-headers: freedreno_devices.h __info14 .magic.GRAS_DBG_ECO_CNTL
@@ -1417,6 +1437,32 @@ inline constexpr uint32_t kGmemCcuColorCacheFraction = 4;          // not-in-hea
 inline constexpr uint32_t kTileAlignW = 32, kTileAlignH = 16;      // not-in-headers: freedreno_devices.py a6xx_gen4 tile_align_w/h
 inline constexpr uint32_t kGmemAlignW = 16, kGmemAlignH = 4;       // not-in-headers: freedreno_devices.py a6xx_gen4 gmem_align_w/h (the event blit's granule)
 inline constexpr uint32_t kTileMaxW = 1024, kTileMaxH = 1008;      // not-in-headers: freedreno_devices.py a6xx_gen4 tile_max_w/h
+#else
+// The 618's: freedreno_devices.py, the 615/616/618/619 row.
+inline constexpr uint32_t kMagicPcPowerCntl = 0;                  // not-in-headers: freedreno_devices.py magic_regs PC_POWER_CNTL
+inline constexpr uint32_t kMagicTpl1DbgEcoCntl = 0x00108000;      // not-in-headers: freedreno_devices.py magic_regs
+inline constexpr uint32_t kMagicGrasDbgEcoCntl = 0x00000880;      // not-in-headers: freedreno_devices.py magic_regs
+inline constexpr uint32_t kMagicSpChickenBits = 0x00000430;       // not-in-headers: freedreno_devices.py magic_regs
+inline constexpr uint32_t kMagicUcheClientPf = 0x00000004;        // not-in-headers: freedreno_devices.py magic_regs
+inline constexpr uint32_t kMagicPcModeCntl = 0x1f;                // not-in-headers: freedreno_devices.py magic_regs
+inline constexpr uint32_t kMagicSpDbgEcoCntl = 0;                 // not-in-headers: freedreno_devices.py magic_regs
+inline constexpr uint32_t kMagicRbDbgEcoCntl = 0x04100000;        // not-in-headers: freedreno_devices.py magic_regs
+inline constexpr uint32_t kMagicHlsqDbgEcoCntl = 0x00080000;      // not-in-headers: freedreno_devices.py magic_regs
+inline constexpr uint32_t kMagicRbUnknown8E01 = 1;                // not-in-headers: freedreno_devices.py magic_regs
+inline constexpr uint32_t kMagicVpcDbgEcoCntl = 0;                 // not-in-headers: freedreno_devices.py magic_regs
+inline constexpr uint32_t kMagicUcheUnknown0E12 = 1;              // not-in-headers: freedreno_devices.py magic_regs
+inline constexpr bool kHasGmemFastClear = true;                   // not-in-headers: freedreno_devices.py a6xx_base
+inline constexpr bool kConcurrentResolve = false;                 // not-in-headers: freedreno_devices.py: not set
+inline constexpr bool kHasEarlyPreamble = false;                  // not-in-headers: freedreno_devices.py: not set
+inline constexpr uint32_t kNumCcu = 1;                            // not-in-headers: freedreno_devices.py, the 618 row
+inline constexpr uint32_t kSysmemPerCcuDepthCacheSize = 0x10000;  // not-in-headers: freedreno_devices.py a6xx_base
+inline constexpr uint32_t kSysmemPerCcuColorCacheSize = 0x10000;  // not-in-headers: freedreno_devices.py a6xx_base
+inline constexpr uint32_t kGmemBytes = 512 * 1024;                // not-in-headers: Linux's a618 entry (gmem SZ_512K), drivers/board/adreno618.c
+inline constexpr uint32_t kGmemCcuColorCacheFraction = 4;         // not-in-headers: freedreno_devices.py a6xx_base QUARTER
+inline constexpr uint32_t kTileAlignW = 32, kTileAlignH = 32;     // not-in-headers: freedreno_devices.py, the 618 row
+inline constexpr uint32_t kGmemAlignW = 16, kGmemAlignH = 4;      // not-in-headers: freedreno_devices.py A6xxGPUInfo
+inline constexpr uint32_t kTileMaxW = 1024, kTileMaxH = 1008;     // not-in-headers: freedreno_devices.py A6xxGPUInfo
+#endif
 // the border color table both TP base registers point at: Gallium's is FD6_MAX_BORDER_COLORS (256) entries of
 // sizeof(struct fd6_bcolor_entry) (128 bytes: 32 fp32/fp16/int words); zeros are a valid table (black, transparent)
 inline constexpr uint32_t kBorderColorBytes = 256 * 128;          // not-in-headers: fd6_texture.h FD6_MAX_BORDER_COLORS * FD6_BORDER_COLOR_SIZE
@@ -4107,7 +4153,7 @@ constexpr uint32_t rbCcuCntlGmem() {
     return (kHasGmemFastClear ? 0u : A6XX_RB_CCU_CNTL_GMEM_FAST_CLEAR_DISABLE) | A6XX_RB_CCU_CNTL_COLOR_OFFSET_HI(kGmemCcuColorOffset >> 21) |
            A6XX_RB_CCU_CNTL_COLOR_CACHE_SIZE(CCU_CACHE_SIZE_QUARTER) | A6XX_RB_CCU_CNTL_COLOR_OFFSET(kGmemCcuColorOffset & 0x1fffff);
 }
-static_assert(rbCcuCntlGmem() == 0x3c400000, "the GMEM CCU layout turnip computes for this chip");
+static_assert(rbCcuCntlGmem() == (kNumCcu == 1 ? 0x3e400000u : 0x3c400000u), "the GMEM CCU layout turnip computes for this chip");
 
 // hardware binning (fd6_gmem.cc emit_binning_pass, update_vsc_pipe, fd6_emit_tile_prep): the binning pass runs every draw's
 // vertex stage once over the whole window and the VSC writes, for each pipe of bins, which draws and primitives reach
