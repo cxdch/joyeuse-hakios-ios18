@@ -2369,12 +2369,13 @@ smmu_release(void)
 
 /*
  * The buffers of programs are in the command processor's own context (1), from 2 GB to 4 GB; its ring, microcode and
- * scratch memory are below. Pages of 4 KB, the tables taken as they are needed from one block (512: 1 GB of addresses in
- * use, however scattered). Whoever calls holds BoardGPU.cpp's lock. After Bergamota's stage 8 (patches 0181 and 0185).
+ * scratch memory are below. Pages of 4 KB, the tables taken as they are needed from one block (1028: covers the full
+ * 2 GB client window — 2 L2 tables + 1024 L3 tables — so a618_gpu_map never exhausts tables while IOVA addresses remain).
+ * Whoever calls holds BoardGPU.cpp's lock. After Bergamota's stage 8 (patches 0181 and 0185).
  */
 #define CLIENT_START            0x80000000ull
 #define CLIENT_SIZE             0x80000000ull
-#define TABLES                  512u
+#define TABLES                  1028u
 
 bool a618_kept, a618_ours;
 static bool a618_lost;
