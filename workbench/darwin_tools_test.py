@@ -350,6 +350,51 @@ class PlainArm64AndIpad(unittest.TestCase):
         ]
         self.assertEqual(mkidentity.screen(other_pad), (1536, 2048, 2))
 
+    def test_mkimage26_overlay_tree_replaces_hardlinks_without_mutating_source(self):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        src_root, work_dir, ov_dir = d / 'src', d / 'work', d / 'ov'
+        (src_root / 'a').mkdir(parents=True)
+        (work_dir / 'a').mkdir(parents=True)
+        (ov_dir / 'a').mkdir(parents=True)
+        (ov_dir / 'empty.lproj').mkdir(parents=True)
+        (src_root / 'a/f.txt').write_text('ipad')
+        os.link(src_root / 'a/f.txt', work_dir / 'a/f.txt')
+        (ov_dir / 'a/f.txt').write_text('iphone')
+        saved_work = mkimage26.WORK
+        mkimage26.WORK = str(work_dir)
+        try:
+            with mock.patch.dict(os.environ, {'OVERLAY': str(ov_dir)}):
+                mkimage26.overlay_tree()
+        finally:
+            mkimage26.WORK = saved_work
+        self.assertEqual((work_dir / 'a/f.txt').read_text(), 'iphone')
+        self.assertEqual((src_root / 'a/f.txt').read_text(), 'ipad')
+        self.assertTrue((work_dir / 'empty.lproj').is_dir())
+
+    def test_mkimage26_loctable_iphone_adds_plain_locales_without_mutating_hardlink(self):
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        src_file, work_dir = d / 'orig.loctable', d / 'work'
+        work_dir.mkdir()
+        with open(src_file, 'wb') as f:
+            plistlib.dump({'en~ipad': {'TITLE': 'About iPad', 'CURRENT_DATA_PERIOD': 'Current Period'}}, f, fmt=plistlib.FMT_BINARY)
+        dst_file = work_dir / 'Test.loctable'
+        os.link(src_file, dst_file)
+        saved_work = mkimage26.WORK
+        mkimage26.WORK = str(work_dir)
+        try:
+            mkimage26.loctable_iphone()
+        finally:
+            mkimage26.WORK = saved_work
+        with open(dst_file, 'rb') as f:
+            updated = plistlib.load(f)
+        self.assertEqual(updated['en']['TITLE'], 'About iPhone')
+        self.assertEqual(updated['en']['CURRENT_CALL_PERIOD'], 'Current Period')
+        with open(src_file, 'rb') as f:
+            orig = plistlib.load(f)
+        self.assertNotIn('en', orig)
+
 
 if __name__ == '__main__':
     unittest.main()

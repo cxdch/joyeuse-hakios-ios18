@@ -503,6 +503,114 @@ def default_wallpaper():
     print(f'mkimage26: the default wallpaper is Stripe {identifier} ({os.path.basename(path)})')
 
 
+def overlay_tree():
+    """
+    OVERLAY=DIR[:DIR...]: extra root-relative trees overlaid onto WORK after the IPSW's own files are
+    placed and before stock_wallpapers() (e.g. ~iphone resources, N841 board plists, audio tunings, and
+    arm64-translated iPhone apps like MobilePhone.app / Passbook.app overlaid onto an iPadOS rootfs).
+    Replaces any existing hard link rather than writing through to the unpacked IPSW.
+    """
+    spec = os.environ.get('OVERLAY')
+    if not spec:
+        return
+    for root in spec.split(':'):
+        if not root:
+            continue
+        if not os.path.isdir(root):
+            raise SystemExit(f'mkimage26: OVERLAY={root}: no such directory')
+        files, dirs, symlinks = 0, 0, 0
+        for dp, dn, fns in os.walk(root):
+            rel_dir = os.path.relpath(dp, root)
+            dst_dir = WORK if rel_dir == '.' else os.path.join(WORK, rel_dir)
+            if not os.path.isdir(dst_dir):
+                os.makedirs(dst_dir, exist_ok=True)
+                dirs += 1
+            for name in dn:
+                src = os.path.join(dp, name)
+                if os.path.islink(src):
+                    dst = os.path.join(dst_dir, name)
+                    if os.path.lexists(dst):
+                        if os.path.isdir(dst) and not os.path.islink(dst):
+                            shutil.rmtree(dst)
+                        else:
+                            os.unlink(dst)
+                    os.symlink(os.readlink(src), dst)
+                    symlinks += 1
+            for name in fns:
+                src = os.path.join(dp, name)
+                dst = os.path.join(dst_dir, name)
+                if os.path.lexists(dst):
+                    if os.path.isdir(dst) and not os.path.islink(dst):
+                        shutil.rmtree(dst)
+                    else:
+                        os.unlink(dst)
+                if os.path.islink(src):
+                    os.symlink(os.readlink(src), dst)
+                    symlinks += 1
+                else:
+                    shutil.copy2(src, dst)
+                    files += 1
+        print(f'mkimage26: OVERLAY {root}: {files} files, {dirs} dirs, {symlinks} symlinks')
+
+
+def loctable_iphone():
+    """
+    LOCTABLE_IPHONE=1: for running an iPadOS userland with an iPhone identity. Some iPadOS .loctable files
+    hold only device-suffixed locales ("en~ipad", "ru~ipad", ...) without a plain locale table; under an
+    iPhone identity CoreFoundation looks up "<loc>~iphone" then "<loc>", finds neither, and renders raw
+    string keys. For every "<loc>~ipad" table without "<loc>", adds "<loc>" with "iPad" -> "iPhone"
+    (unlinking any hard link first so the unpacked IPSW is never modified).
+    """
+    def to_iphone(v):
+        if isinstance(v, str):
+            return v.replace('iPad', 'iPhone')
+        if isinstance(v, dict):
+            return {k: to_iphone(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [to_iphone(x) for x in v]
+        return v
+
+    aliases = {'CURRENT_CALL_PERIOD': 'CURRENT_DATA_PERIOD'}
+    updated, tables = 0, 0
+    for dp, _, fns in os.walk(WORK):
+        for fn in fns:
+            if not fn.endswith('.loctable'):
+                continue
+            path = os.path.join(dp, fn)
+            if os.path.islink(path):
+                continue
+            try:
+                with open(path, 'rb') as f:
+                    d = plistlib.load(f)
+            except Exception:
+                continue
+            if not isinstance(d, dict):
+                continue
+            added = 0
+            for k in [k for k in d if isinstance(k, str) and k.endswith('~ipad')]:
+                base = k[:-len('~ipad')]
+                if base not in d and isinstance(d[k], dict):
+                    d[base] = to_iphone(d[k])
+                    added += 1
+            aliased = 0
+            for t in d.values():
+                if not isinstance(t, dict):
+                    continue
+                for k, src_k in aliases.items():
+                    if k not in t and src_k in t:
+                        t[k] = t[src_k]
+                        aliased += 1
+            if added or aliased:
+                st = os.stat(path)
+                os.unlink(path)
+                with open(path, 'wb') as f:
+                    plistlib.dump(d, f, fmt=plistlib.FMT_BINARY)
+                os.chmod(path, st.st_mode)
+                updated += 1
+                tables += added
+    print(f'mkimage26: loctable_iphone: {updated} loctables updated (+{tables} plain locale tables)')
+
+
 JB = os.environ.get('JB') or REPO + '/components/tweaks/jb/root/var/jb'
 # what Sileo moves, copies and removes files with as root, from /bin (userland/build.sh's SILEO_BIN)
 SILEO_BIN = ('chmod', 'cp', 'mkdir', 'mv', 'rm')
@@ -838,6 +946,9 @@ def main():
     elif not os.path.lexists(ld):
         os.symlink('/darwin/LaunchDaemons', ld)
     if not minimal:
+        overlay_tree()
+        if os.environ.get('LOCTABLE_IPHONE') == '1':
+            loctable_iphone()
         stock_wallpapers()
         if os.environ.get('WALLPAPER', 'stock') != 'stock':
             default_wallpaper()
