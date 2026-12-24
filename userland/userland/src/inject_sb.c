@@ -38,11 +38,14 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
+#include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <notify.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
 #include <math.h>
+#include <pthread.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <sys/stat.h>
 #include <stdbool.h>
@@ -2107,6 +2110,78 @@ darwin_springboard_init(void)
 	notify_register_dispatch("com.darwin.open", &token, dispatch_get_main_queue(), ^(__unused int t) {
 		open_requested();
 	});
+	/* SIGUSR1 on a background queue: sample every thread of SpringBoard even if the main thread is deadlocked. */
+	signal(SIGUSR1, SIG_IGN);
+	{
+		static dispatch_source_t sigusr1_src;
+		sigusr1_src = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGUSR1, 0,
+		    dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0));
+		if (sigusr1_src != NULL) {
+			dispatch_source_set_event_handler(sigusr1_src, ^{
+				thread_act_array_t threads = NULL;
+				mach_msg_type_number_t count = 0;
+				thread_t self_t = mach_thread_self();
+				uintptr_t pcs[20];
+
+				if (task_threads(mach_task_self(), &threads, &count) != KERN_SUCCESS) {
+					return;
+				}
+				say("darwin: SpringBoard SIGUSR1 dump: %u threads\n", count);
+				for (unsigned t = 0; t < count; t++) {
+					arm_thread_state64_t st;
+					mach_msg_type_number_t n = ARM_THREAD_STATE64_COUNT;
+					char tname[64] = "";
+					pthread_t pt = pthread_from_mach_thread_np(threads[t]);
+					uintptr_t lo = 0, hi = 0;
+					unsigned got = 0;
+
+					if (threads[t] == self_t) {
+						continue;
+					}
+					if (pt != NULL) {
+						pthread_getname_np(pt, tname, sizeof(tname));
+						hi = (uintptr_t)pthread_get_stackaddr_np(pt);
+						lo = hi - pthread_get_stacksize_np(pt);
+					}
+					if (thread_suspend(threads[t]) != KERN_SUCCESS) {
+						continue;
+					}
+					if (thread_get_state(threads[t], ARM_THREAD_STATE64, (thread_state_t)&st, &n) == KERN_SUCCESS) {
+						uintptr_t fp = (uintptr_t)__darwin_arm_thread_state64_get_fp(st);
+						pcs[got++] = (uintptr_t)__darwin_arm_thread_state64_get_pc(st);
+						pcs[got++] = (uintptr_t)__darwin_arm_thread_state64_get_lr(st);
+						while (got < 20 && fp >= lo && fp + 16 <= hi && (fp & 7) == 0) {
+							uintptr_t *frame = (uintptr_t *)fp;
+							pcs[got++] = frame[1];
+							if (frame[0] <= fp) {
+								break;
+							}
+							fp = frame[0];
+						}
+					}
+					thread_resume(threads[t]);
+					say("darwin: sb-dump t%u '%s'\n", t, tname);
+					for (unsigned i = 0; i < got; i++) {
+						Dl_info dl;
+						uintptr_t pc = pcs[i] & 0x0000007fffffffffUL;
+						if (pc != 0 && dladdr((void *)pc, &dl) && dl.dli_fname != NULL) {
+							const char *img = strrchr(dl.dli_fname, '/') ? strrchr(dl.dli_fname, '/') + 1 : dl.dli_fname;
+							say("darwin:   [%u] %s+%#lx %s\n", i, img, (unsigned long)(pc - (uintptr_t)dl.dli_fbase),
+							    dl.dli_sname != NULL ? dl.dli_sname : "?");
+						} else {
+							say("darwin:   [%u] %#lx\n", i, (unsigned long)pc);
+						}
+					}
+				}
+				for (unsigned t = 0; t < count; t++) {
+					mach_port_deallocate(mach_task_self(), threads[t]);
+				}
+				vm_deallocate(mach_task_self(), (vm_address_t)threads, count * sizeof(threads[0]));
+				mach_port_deallocate(mach_task_self(), self_t);
+			});
+			dispatch_resume(sigusr1_src);
+		}
+	}
 	/*
 	 * Belt-and-suspenders unlock. The user can always swipe up to open the home screen -- that
 	 * works fine when the touch driver is doing its job. But if touch is still probing, has

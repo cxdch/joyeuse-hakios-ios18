@@ -572,17 +572,19 @@ if [ -n "${SIGNIN:-}" ]; then
 	echo "/darwin/lib/libdarwin-kc.dylib akd accountsd" >> $T/etc/inject.conf
 fi
 # The kernel matches executable names, not the build template's @apps token.
-python3 - "$T/etc/inject.conf" "$IOS/rootfs" <<'PY'
+python3 - "$T/etc/inject.conf" "$IOS/rootfs" "${OVERLAY:-}" <<'PY'
 import pathlib, plistlib, sys
-conf, root = map(pathlib.Path, sys.argv[1:])
+conf = pathlib.Path(sys.argv[1])
+roots = [pathlib.Path(p) for p in sys.argv[2:] if p]
 names = set()
-for base in ('Applications', 'private/var/staged_system_apps'):
-    for info in (root / base).glob('*.app/Info.plist'):
-        with info.open('rb') as f:
-            info = plistlib.load(f)
-            name = info.get('CFBundleExecutable') if 'hidden' not in info.get('SBAppTags', []) else None
-        if name and ' ' not in name:        # (names are separated by blanks in kern.exec_inject)
-            names.add(name)
+for root in roots:
+    for base in ('Applications', 'private/var/staged_system_apps'):
+        for info in (root / base).glob('*.app/Info.plist'):
+            with info.open('rb') as f:
+                info = plistlib.load(f)
+                name = info.get('CFBundleExecutable') if 'hidden' not in info.get('SBAppTags', []) else None
+            if name and ' ' not in name:        # (names are separated by blanks in kern.exec_inject)
+                names.add(name)
 # (none found is a root file system that is not there: an image without the status bar in any application)
 if not names:
     raise SystemExit(f'root26-darwin.sh: no applications in {root}/Applications: @apps would name none')

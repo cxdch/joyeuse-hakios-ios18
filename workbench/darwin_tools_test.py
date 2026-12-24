@@ -350,6 +350,36 @@ class PlainArm64AndIpad(unittest.TestCase):
         ]
         self.assertEqual(mkidentity.screen(other_pad), (1536, 2048, 2))
 
+    def test_mkidentity_ipad_userland_compat_flags(self):
+        spec = importlib.util.spec_from_file_location('mkidentity', ROOT / 'arch/arm64/boot/mkidentity.py')
+        mkidentity = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mkidentity)
+
+        def dt_node(props, children=()):
+            out = bytearray(struct.pack('<II', len(props), len(children)))
+            for k, v in props:
+                out += k.encode().ljust(32, b'\0') + struct.pack('<I', len(v)) + v + b'\0' * (-len(v) % 4)
+            for c in children:
+                out += c
+            return bytes(out)
+
+        tree = dt_node([('name', b'device-tree\0'), ('model', b'iPhone11,8\0')], [
+            dt_node([('name', b'arm-io\0'), ('compatible', b'arm-io,t8020\0')]),
+            dt_node([
+                ('name', b'product\0'),
+                ('artwork-device-subtype', struct.pack('<I', 1792)),
+                ('artwork-scale-factor', struct.pack('<I', 2)),
+                ('app-macho-architecture', b'arm64e\0'),
+                ('watch-companion', struct.pack('<I', 1)),
+                ('gps-capable', struct.pack('<I', 1)),
+            ]),
+        ])
+        _, _, secs = mkidentity.identity(tree, arm64=True, no_watch=True, no_gps=True)
+        prod = dict(dict(secs)['identity_product'])
+        self.assertEqual(prod['app-macho-architecture'], b'arm64\0')
+        self.assertNotIn('watch-companion', prod)
+        self.assertNotIn('gps-capable', prod)
+
     def test_mkimage26_overlay_tree_replaces_hardlinks_without_mutating_source(self):
         d = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, d)
