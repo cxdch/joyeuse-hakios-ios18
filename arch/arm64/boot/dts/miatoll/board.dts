@@ -10,7 +10,13 @@
 
 	// These drivers know this phone's kind of hardware (the OSM's layout; a power-on block with the keys in bits 0 and
 	// 1), and both blocks work under the iOS 16.5 port at these addresses. Everything else waits: see README.md.
-	features = "cpufreq-epss", "buttons-pmic", "adsp";
+	features = "cpufreq-epss", "buttons-pmic", "adsp", "display-scan";
+
+	// Center punch-hole needs no leading shift; cont_splash_region@9c000000 is 23 MiB (0x1700000).
+	screen {
+		statusbar-leading-shift = <0>;
+		flip-region = <0x1700000>;
+	};
 
 	// The light is the PM6150L's WLED (drivers/board/miatoll_wled.c).
 	backlight {

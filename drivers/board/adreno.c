@@ -4422,6 +4422,9 @@ display_probe(void)
 		static const uint32_t clk_ctrl[4] = { 0x2ac, 0x2ac, 0x2b4, 0x2c4 }, clk_bit[4] = { 0, 8, 8, 8 };
 		static const uint32_t clk_status[4] = { 0x2b0, 0x2b0, 0x2b8, 0x2c8 }, status_bit[4] = { 0, 12, 12, 12 };
 		static struct block ctl0 = { "ctl0", 0x0ae16000, 0x1000 }, lm0 = { "lm0", 0x0ae45000, 0x1000 };
+		if (darwin_board() != NULL && darwin_board()->display.ctl0 != 0) {
+			ctl0.phys = darwin_board()->display.ctl0;
+		}
 		static const struct { const char *name; uint32_t at; } pipe_regs[] = {
 			{ "src_size", 0x00 }, { "src_img_size", 0x04 }, { "src_xy", 0x08 }, { "out_size", 0x0c }, { "out_xy", 0x10 },
 			{ "src0_addr", 0x14 }, { "src1_addr", 0x18 }, { "src_ystride0", 0x24 }, { "src_ystride1", 0x28 },
@@ -4636,24 +4639,7 @@ darwin_adreno_init(void)
 	uint32_t only = 0, done = 0, failed = 0, keep = 0;
 	bool by_itself = false;
 
-	if (!darwin_board_has(DARWIN_HAS_GPU_A660)) {
-		return;                 /* no Adreno on this board: nothing to say */
-	}
-	gpu_profile = adreno_profile_for_board();
-	if (gpu_profile == NULL) {
-		printf("adreno: disabled: the board lists \"gpu-a660\" but its board.dts has no usable gpu { } section\n");
-		return;
-	}
-	if (!blocks_of_board()) {
-		printf("adreno: disabled: the SoC file does not say where the GPU's blocks are (adreno { }, clocks { }, rpmh { })\n");
-		gpu_profile = NULL;
-		return;
-	}
-	printf("adreno: %s: %s (chip %#x), %u speeds up to %u MHz, default %u MHz\n", gpu_profile->board, gpu_profile->model,
-	    gpu_profile->chip_id, gpu_profile->speed_count - 1, gpu_profile->speeds[gpu_profile->speed_count - 1].khz / 1000,
-	    gpu_profile->speeds[gpu_profile->default_speed].khz / 1000);
-
-	/* display_clocks=1: an opt-in, read-only look at the display clocks' state. MDP itself is deliberately not touched. */
+	/* display_clocks=1 / display_probe=1: work on any board with display clocks/intf1, including Adreno 618 boards. */
 	uint32_t display_clock_probe = 0;
 	if (PE_parse_boot_argn("display_clocks", &display_clock_probe, sizeof(display_clock_probe)) && display_clock_probe &&
 	    display_layout_known()) {
@@ -4672,6 +4658,7 @@ darwin_adreno_init(void)
 			} else printf("display-clocks: upstream clock disabled; not reading DISPCC\n");
 		}
 	}
+	PE_parse_boot_argn("adreno_pause", &pause_ms, sizeof(pause_ms));
 	if (PE_parse_boot_argn("display_probe", &only, sizeof(only)) && only) {
 		if (display_layout_known()) {
 			display_probe();
@@ -4679,6 +4666,22 @@ darwin_adreno_init(void)
 			printf("adreno: display_probe=1: this board's SoC file has no display { } intf1 and clocks { }: nothing read\n");
 		}
 	}
+	if (!darwin_board_has(DARWIN_HAS_GPU_A660)) {
+		return;                 /* no Adreno A660/A642 on this board: nothing more to say */
+	}
+	gpu_profile = adreno_profile_for_board();
+	if (gpu_profile == NULL) {
+		printf("adreno: disabled: the board lists \"gpu-a660\" but its board.dts has no usable gpu { } section\n");
+		return;
+	}
+	if (!blocks_of_board()) {
+		printf("adreno: disabled: the SoC file does not say where the GPU's blocks are (adreno { }, clocks { }, rpmh { })\n");
+		gpu_profile = NULL;
+		return;
+	}
+	printf("adreno: %s: %s (chip %#x), %u speeds up to %u MHz, default %u MHz\n", gpu_profile->board, gpu_profile->model,
+	    gpu_profile->chip_id, gpu_profile->speed_count - 1, gpu_profile->speeds[gpu_profile->speed_count - 1].khz / 1000,
+	    gpu_profile->speeds[gpu_profile->default_speed].khz / 1000);
 	if (!PE_parse_boot_argn("adreno", &last_step, sizeof(last_step))) {
 		if (!(PE_parse_boot_argn("gpu", &only, sizeof(only)) && only) || !start_by_itself()) {
 			return;

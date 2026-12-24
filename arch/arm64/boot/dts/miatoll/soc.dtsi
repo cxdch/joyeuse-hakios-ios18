@@ -8,11 +8,20 @@
 
 	clocks {
 		gcc = <0x00100000>;             // qcom,gcc@100000
+		gcc-disp-ahb-cbcr = <0x0b00c>;  // gcc_disp_ahb_clk (gcc-atoll.c)
 		dispcc = <0x0af00000>;          // clock-controller@af00000
+		dispcc-mdss-gdscr = <0x3000>;   // mdss_core_gdsc (0xaf03000)
+		dispcc-mdss-ahb-cbcr = <0x2080>; // disp_cc_mdss_ahb_clk (dispcc-atoll.c)
+		dispcc-mdss-pclk0-cbcr = <0x2004>; // disp_cc_mdss_pclk0_clk
+		dispcc-mdss-mdp-cbcr = <0x200c>; // disp_cc_mdss_mdp_clk
 	};
 
 	display {
 		dsi0 = <0x0ae94000>;
+		intf1 = <0x0ae6b800>;           // mdss_mdp (0xae00000) + qcom,sde-intf-off[1] (0x6b800)
+		scanout-pipe = <0x0ae05000>;    // sspp_vig0 (0xae00000 + 0x5000, qseedv3lite at +0xa00)
+		scanout-flush-bit = <0>;        // VIG0 in CTL_FLUSH
+		ctl0 = <0x0ae02000>;            // ctl_0 (0xae00000 + 0x2000, DPU 6.2 active cfg)
 	};
 
 	// No pins { }: GPIOs are in separate tiles here (west 0x03500000, north 0x03900000, south 0x03d00000), and the drivers

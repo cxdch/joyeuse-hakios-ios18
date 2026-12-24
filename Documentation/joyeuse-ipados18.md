@@ -30,8 +30,8 @@ All rows below have been verified directly on real `joyeuse` hardware:
 | --- | --- | --- |
 | **UEFI & `xnuloader`** | Mu-Silicium 3.6 + `loader.efi` | Built with **LLVM 18.1.8** (`clang` + `lld-link` 18.1.8). `5106 MB` contiguous free RAM (`0xC0000000..0x1FF27D000`), `1080x2400` framebuffer at `0x9C000000`, payload base `0xB0000000` (`arch/arm64/boot/dts/miatoll/loader.cflags`). |
 | **XNU 12377 SMP + `cpufreq`** | `cpus=8 bootcpu=7 cpufreq=1 buttons=1` | All 8 cores (`RRRRRRRR`), GICv3, virtual timer PPI 19, OSM frequency scaling up to 1804 / 2323 MHz, power and volume keys. |
-| **Display** | `MiniIOMobileFramebuffer` | `1620x2160 @2x` iPad 7 canvas (or `828x1792 @2x` `iPhone11,8` canvas via `BENCH_IDENTITY`, nearly 1:1 aspect ratio) on `1080x2400` Huaxing LCD panel. |
-| **Metal GPU (Arcturus Engine)** | `a618=8 a618_level=5 metal=1 gl=0` | `Adreno 618 (Arcturus Engine 2.0, chip 0x6010800)` built with `A618=1` and Mesa 25.0.7 AIR→NIR→ir3 compiler, running up to **650 MHz** (speed bin `0x9f`) with `TABLES = 1028u` covering the full 2 GiB GPU IOVA window (`drivers/board/adreno618.c`). Hardware wallpapers, frosted-glass blur, up to **58.6 FPS**, **0 hangs, 0 SMMU faults**. |
+| **Display & Scanout** | `MiniIOMobileFramebuffer` (`display-scan`, `fb_flip`, `fb_scanout`) | `1620x2160 @2x` iPad 7 canvas (or `828x1792 @2x` `iPhone11,8` canvas via `BENCH_IDENTITY`, nearly 1:1 aspect ratio) on `1080x2400` Huaxing video-mode panel with **SM7125 DPU 6.2 hardware VSync, atomic page-flipping (`ctl0 = 0x0ae02000`), and QSEED3LITE zero-copy hardware scaling (`sspp_vig0 = 0x0ae05000`)** — zero tearing, **0 underruns**, up to **60 FPS**. |
+| **Metal GPU (Arcturus Engine)** | `a618=8 a618_level=6 metal=1 gl=0` | `Adreno 618 (Arcturus Engine 2.0, chip 0x6010800)` built with `A618=1` and Mesa 25.0.7 AIR→NIR→ir3 compiler, running up to factory **750 MHz** (speed bin `0x9f` @ VLVL 384; `610 MHz` on bin `0x82`, `504 MHz` on bin `0x6b`) with `TABLES = 1028u` covering the full 2 GiB GPU IOVA window (`drivers/board/adreno618.c`). Native iOS 17 HEIC wallpapers, frosted-glass blur, shader cache warmup (`312` stages persisted in `var_store`), **0 hangs, 0 SMMU faults**. |
 | **OpenGL ES 3.2 (fallback)** | `a618=8` (without `metal=1`) | Plain `arm64` `libOSMesa.8.dylib` + `libdarwin-gl.dylib` (Mesa 25.0.7 FD618) with `22H390` `QuartzCore` profile in `userland/userland/src/ca18_hook.c` (`106/106` CA functions resolved). |
 | **UFS Storage & `var_store`** | `ufs=2 root_apfs=ufs_darwin ufs_write=1 var_store=1` | Boots 5.6 GiB `--metal` APFS system image (`1,466,930` × 4K blocks, 189,803 files) from `/dev/block/sda19` (`darwin`, 24 GiB carved from end of `userdata`) via 4 MB `flashboot.apfs` (~1 s USB upload). Read/write verified (`260 MB`, 63 writes, 0 refused). |
 | **Wi-Fi (`WCN3990`)** | `modem=1 modem_after=45 wifi=1 if_attach_nx=3` | `ath10k.o` linked into XNU (`KCONFIG_FRAGMENTS="darwin ios18"`), modem + QRTR WLFW + `en0` `UP RUNNING` + `wifid`/`apple80211` scanning cleanly with 0 SMMU faults. |
@@ -40,6 +40,7 @@ All rows below have been verified directly on real `joyeuse` hardware:
 | **Audio (`ADSP` + `TAS2562`)** | `adsp=1 adsp_after=15 sound=4` | ADSP linked (11 services, audio services up), TAS2562 I2S 48 kHz 32-bit speaker path active, `DarwinAudio.driver` loaded. |
 | **Battery (`PM6150 QG`)** | `qg=1 charge=1` | Real SoC %, voltage, current, and charging bolt displayed in iPadOS status bar via `22H390` `UIDevice` / `_UIBatteryView` hooks (`userland/userland/src/inject_sb.c`). |
 | **Haptic & Torch** | `aw8624=5 torch=3` | AW8624 haptic motor (playing real iOS CoreHaptics taps/vibrations under `iPhone11,8` identity + `N841` audio tunings) and PMIC flashlight (with Control Center toggle). |
+| **Dropbear SSH** | `SSH_KEYS=/path/to/ssh` (in `root26-darwin.sh`) | Key-only `dropbear` SSH server + `scp` + `mksh` on port 22 over Wi-Fi (`en0`), keeping host/client keys strictly outside the git repository. |
 
 ---
 
@@ -49,8 +50,16 @@ All rows below have been verified directly on real `joyeuse` hardware:
   - `graphics/arcturus/include/arcturus-engine/a6xx.hpp` provides the Adreno 618 chip table (`0x06010800`, `gpu_id=618`, `kHasLpac=false`, `kHasTexFilterCubic=false`, `kNumCcu=1`, `kNumSpCores=1`, `kFibersPerSp=128*16`, `kInstrCacheSize=64`, `kTileAlignH=32`, and A618 magic registers).
   - Hardware bicubic sampling falls back to linear (`A6XX_TEX_LINEAR`) on `a6xx_gen1` (`graphics/arcturus/src/texture.cpp`).
   - GMEM, hardware binning, and the draw-count GMEM threshold (`hm_gmem_on()`, `hm_binning_on()`, `hm_gmem_draws()`) all default to `0` under `ARCTURUS_ENGINE_A618` in `graphics/arcturus/runtime/ArcturusEngineCA.m`: A618 requires `CP_REG_WRITE` tracking for `RB_RENDER_CNTL` during binning passes, so sysmem rendering avoids SMMU faults (`FAR = 0x3c000`). Override for experiments with `metal_gmem=1`, `metal_gmem_binning=1`, or `metal_gmem_draws=N`.
-- **Adreno 618 SMMU page-table pool (`drivers/board/adreno618.c`):**
+- **Adreno 618 SMMU page-table pool & factory OPP (`drivers/board/adreno618.c`):**
   - `CLIENT_SIZE` spans 2 GiB (`0x80000000..0xFFFFFFFF`), which needs up to 2 L2 + 1024 L3 = 1026 4 KiB page tables. `TABLES` is raised to `1028u` so `a618_gpu_map()` never exhausts page tables during long interactive sessions (previously `512u` hit `512 of 512 tables used` → `ENOMEM` at `0xbfe00000`).
+  - Per-bin factory top frequency: speed bin `0x9f` runs up to **750 MHz @ VLVL 384** (`a618_level=6`, matching stock `qcom,gpu-pwrlevels-5`), bin `0x82` up to 610 MHz @ VLVL 320, and bin `0x6b` up to 504 MHz @ VLVL 256.
+- **SM7125 DPU 6.2 `display-scan` & QSEED3LITE zero-copy scanout (`arch/arm64/boot/dts/miatoll/`, `drivers/iokit/MiniIOMobileFramebuffer.cpp`):**
+  - `miatoll/soc.dtsi` and `miatoll/board.dts` declare SM7125/atoll GCC/DISPCC display clock offsets (`0x0b00c`, `0x3000`, `0x2080`, `0x2004`, `0x200c`), `intf1 = 0x0ae6b800`, `scanout-pipe = 0x0ae05000` (`sspp_vig0` with `qseedv3lite` at `+0xa00`), `ctl0 = 0x0ae02000` (DPU 6.2 active-config control path), `"display-scan"`, and `flip-region = 0x1700000` (`cont_splash_region@9c000000`).
+  - `MiniIOMobileFramebuffer.cpp` adapts DPU 5/6 interface indexing (`(intfOff - 0x6b000) >> 11`) and underrun checks (`MDP_SSPP_TOP0_INTR` at `mdp_top + 0x014/0x018`, bit `24 + 2 * intf`), eliminating both horizontal tearing and the ~10–13 ms/frame CPU software scaling bottleneck.
+- **iOS 18 `MiniIOSurface` ABI & 100% zero-copy scanout (`drivers/iokit/MiniIOSurface.cpp`):**
+  - `extendedPixels[4]` follows Apple's `IOSurfaceClientGetExtendedPixelsOfPlane` field order `[right, bottom, left, top]` and accounts for extended padding in default plane `bytesPerRow`/`size`, fixing `videocodecd` `OOB destination` failures on non-512-aligned HEIC wallpaper tiles (`154x120`, `500x500`, `920x504`).
+  - `methodSetBulkAttachments` / `trapRemoveBulkAttachments` / `kSurfaceMethodSetYCbCrMatrix` detect the client's bulk-attachment layout from `SetBulkAttachments` size, supporting iOS 18 (`0x90`-byte request, `0x74` bytes at `shared + 0x30`, `YCbCrMatrix` at `shared + 0x6a`) alongside iOS 26/27 (`0xa0` bytes at `shared + 0x34`) and iOS 16.5 (`0x88` bytes at `shared + 0x30`).
+  - `MiniIOSurfaceCreateSimple()` requests `"PurpleGfxMem"` so `IOMobileFramebuffer::defaultSurface()` (`surface 2`) also receives a contiguous `lowdma` scanout slot, bringing hardware QSEED3LITE zero-copy scanout from 50% to 100% of frames.
 - **`var_store` write offset (`write-first = <2097152>`):**
   - `init/var_store.c` writes `/private/var` starting at `STORE_AT = 8589934592` (8 GiB = 4K block `2097152`), safely past the ~5.7 GiB system image (`0..1,484,482`).
   - Setting `write-first = <2097152>` in your external `DARWIN_DEVICES` `board.dts` permits `var_store=1` writes while keeping the system volume strictly read-only. Passing `var_save_ms=60000` gives `/darwin/bin/var_store watch` enough time on graceful `./bench stop` to save the initial ~260 MB snapshot (default `20000` ms is too tight).
@@ -64,7 +73,7 @@ All rows below have been verified directly on real `joyeuse` hardware:
 
 iPadOS 18.7.12 (`22H390`) shares the full iOS 18 iPhone UI engine (`SpringBoard`, `UIKitCore`, `ControlCenterUI`, `CoverSheet`) inside its plain `arm64` `dyld_shared_cache_arm64`. Using a matching `iPhone11,8_18.7.12_22H390_Restore.ipsw` (iPhone XR, `N841AP`, `828x1792 @2x` / `414x896` pt):
 
-1. **Identity blob (`BENCH_IDENTITY`):** Build a payload identity blob from `Firmware/all_flash/DeviceTree.n841ap.im4p` with `app-macho-architecture` patched from `arm64e` to `arm64` (`arch/arm64/boot/mkidentity.py`). This switches `MobileGestalt` to `DeviceClass = iPhone`, `828x1792 @2x` (2.36× fewer pixels than `1620x2160` and nearly 1:1 aspect ratio on `1080x2400`), enables `/product/haptics` (`closed-loop`) for CoreHaptics on `aw8624=5`, and enables `/product/camera/flash` for Control Center Flashlight on `torch=3`.
+1. **Identity blob (`BENCH_IDENTITY`):** Build a payload identity blob from `Firmware/all_flash/DeviceTree.n841ap.im4p` using `arch/arm64/boot/mkidentity.py --arm64 --no-watch --no-gps`. `--arm64` patches `app-macho-architecture` from `arm64e` to `arm64`; `--no-watch` and `--no-gps` strip `/product/watch-companion` and `/product/gps-capable` so `donotdisturbd`, `PosterBoard`, `locationd`, and `timed` do not deadlock inside `NanoRegistry` waiting for a `nanoregistryd` daemon absent from `iPad7,11` `22H390` (which previously froze the Control Center Focus widget and prevented `PosterBoard` from creating default wallpapers). This switches `MobileGestalt` to `DeviceClass = iPhone`, `828x1792 @2x` (2.36× fewer pixels than `1620x2160` and nearly 1:1 aspect ratio on `1080x2400`), enables `/product/haptics` (`closed-loop`) for CoreHaptics on `aw8624=5`, and enables `/product/camera/flash` for Control Center Flashlight on `torch=3`. Pass `poster_collections=1` in `BENCH_CMDLINE` so `PosterBoard` uses the native iOS 17 (`7565`) `CollectionsPoster` wallpaper cleanly on Metal.
 2. **Rootfs overlay (`OVERLAY=DIR` + `LOCTABLE_IPHONE=1` in `darwin/tools/mkimage26.py`):**
    - Extract missing `~iphone` resources and `N841` configs from the matching `22H390` `iPhone11,8` rootfs (kept outside git): `System/Library/EventTimingProfiles/N841.{Default,Touch}.plist` (eliminates the "Misconfigured Device" UIKit alert), `Library/Audio/Tunings/N841/`, `System/Library/PrivateFrameworks/MediaExperience.framework/N841/`, `System/Library/PrivateFrameworks/TextInputUI.framework/KBLayouts_iPhone.dat`, `System/Library/CoreServices/SpringBoard.app/DefaultIconState*~iphone.plist`, `Library/Wallpaper/DefaultWallpapers~iphone.plist`, and `Library/Wallpaper/Collections/*~iphone*`.
    - Optionally overlay `MobilePhone.app`, `Passbook.app` (Wallet), `Compass.app`, `MobilePhoneSettings.bundle`, `CompassSettings.bundle`, and their `AppPlaceholders`: all 10 Mach-Os link exclusively against frameworks already present in iPad 7's `22H390` `dyld_shared_cache_arm64` and run natively after `arm64e` → `arm64` translation + ad-hoc `ldid` signing with preserved entitlements and `platform-application`.
@@ -158,10 +167,10 @@ export BENCH_HOME=fastboot
 ./bench enter
 ./bench ramdisk "$IOS/flashboot.apfs"
 
-# Unlimited interactive session (BENCH_SECS=0) with Arcturus Engine Metal (650 MHz) + UFS + Wi-Fi + all peripherals
-# Add BENCH_IDENTITY=/path/to/n841ap-arm64.idnt when booting the optional iPhone11,8 UI layout image.
+# Unlimited interactive session (BENCH_SECS=0) with Arcturus Engine Metal (750 MHz on bin 0x9f) + UFS + Wi-Fi + all peripherals
+# Add BENCH_IDENTITY=/path/to/n841ap-arm64.idnt and poster_collections=1 when booting the optional iPhone11,8 UI layout image.
 BENCH_SECS=0 BENCH_CMDLINE="ufs=2 root_apfs=ufs_darwin ufs_write=1 var_store=1 var_save_ms=60000 \
-  a618=8 a618_level=5 metal=1 gl=0 ft8756=1 backlight=2 qg=1 charge=1 aw8624=5 torch=3 \
+  a618=8 a618_level=6 metal=1 gl=0 ft8756=1 backlight=2 qg=1 charge=1 aw8624=5 torch=3 \
   adsp=1 adsp_after=15 sound=4 modem=1 modem_after=45 wifi=1 if_attach_nx=3 \
   launchd_unsecure_cache=1 island=0 ipc_opted_out=1 cpus=8 bootcpu=7 cpufreq=1 buttons=1" \
   ./bench run
@@ -171,7 +180,7 @@ For a timed debug run that returns cleanly to `xnuloader` and saves the kernel l
 
 ```bash
 BENCH_SECS=180 BENCH_CMDLINE="ufs=2 root_apfs=ufs_darwin ufs_write=1 var_store=1 var_save_ms=60000 \
-  a618=8 a618_level=5 metal=1 gl=0 ft8756=1 backlight=2 qg=1 charge=1 aw8624=5 torch=3 \
+  a618=8 a618_level=6 metal=1 gl=0 ft8756=1 backlight=2 qg=1 charge=1 aw8624=5 torch=3 \
   adsp=1 adsp_after=15 sound=4 modem=1 modem_after=45 wifi=1 if_attach_nx=3 \
   launchd_unsecure_cache=1 island=0 ipc_opted_out=1 cpus=8 bootcpu=7 cpufreq=1 buttons=1" \
   ./bench run

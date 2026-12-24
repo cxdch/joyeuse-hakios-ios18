@@ -264,6 +264,9 @@ static TUNABLE(uint32_t, gFlip, "fb_flip", 1);
 #define SSPP_SRC0_ADDR          0x14
 #define CTL_FLUSH               0x18
 #define INTF_INTR_STATUS        0x1c4                   /* (DPU 7's interface interrupts, dpu_hw_interrupts.c: bit 0 an underrun) */
+#define MDP_TOP_INTR_STATUS     0x014                   /* (DPU 5/6 MDP_SSPP_TOP0_INTR: bit 24 + 2 * intf is underrun) */
+#define MDP_TOP_INTR_CLEAR      0x018
+#define MDP_TOP_CLK_CTRL_VIG0   0x2ac                   /* (bit 0 forces VIG0 clock on so SRC0_ADDR can be probed safely) */
 /* the pipe's fetch and its scaler (dpu_hw_sspp.c, dpu_hw_util.c: QSEED3, whose layout QSEED3LITE keeps; the device tree's
  * qcom,sde-sspp-qseed-off 0xa00, version 0x3000 as the pipe answers) */
 #define SSPP_SRC_SIZE           0x00
@@ -595,8 +598,9 @@ public:
 	unsigned        fFlipCount, fFront, fPending;
 	volatile uint32_t * fPipeRegs;
 	volatile uint32_t * fCtlRegs;
-	volatile uint32_t * fIntfRegs;
-	uint32_t        fPipePhys, fCtlPhys, fIntfPhys, fIntfIndex;
+	volatile uint32_t * fUnderrunRegs;
+	uint32_t        fPipePhys, fCtlPhys, fUnderrunPhys, fIntfIndex;
+	uint32_t        fUnderrunStatus, fUnderrunClear, fUnderrunMask;
 	IOMemoryDescriptor * fFlipMemory[FLIP_BUFFERS];
 	uint32_t        fFlipBit;
 	uint32_t        fStatFlips, fStatFlipsOver, fStatUnderruns, fFlipChecks, fStatFlushPending;
@@ -1088,17 +1092,57 @@ IOMobileFramebuffer::flipStart(void)
 	fCtlRegs = (volatile uint32_t *) mapPhysical(board->display.ctl0, 0x1000, kIOMapInhibitCache);
 	fPipePhys = board->display.scanout_pipe;
 	fCtlPhys = board->display.ctl0;
-	fIntfPhys = board->display.intf;
-	/* (the interface's number in CTL_INTF_FLUSH: DPU 7's interfaces 0x1000 apart from 0x34000 in the display block) */
-	fIntfIndex = (board->display.intf & 0xfffff) >= 0x34000 ? ((board->display.intf & 0xfffff) - 0x34000) >> 12 : 1;
+	/*
+	 * DPU 5/6 (SM7125/SC7180): interfaces are 0x800 apart from 0x6b000 in the display block and underrun lives in
+	 * MDP_SSPP_TOP0_INTR (mdp_top + 0x014/0x018, bit 24 + 2 * intf). DPU 7+: 0x1000 apart from 0x34000, per-intf 0x1c4.
+	 */
+	const uint32_t intfOff = board->display.intf & 0xfffffu;
+	const bool dpu6 = intfOff >= 0x60000;
+	fIntfIndex = dpu6 ? ((intfOff >= 0x6b000 ? intfOff - 0x6b000 : 0x800) >> 11)
+	    : (intfOff >= 0x34000 ? (intfOff - 0x34000) >> 12 : 1);
 	if (fPipeRegs == NULL || fCtlRegs == NULL) {
 		IOLog("MiniIOMobileFramebuffer: flipping: the pipe's or the control path's registers not mapped: off\n");
 		return;
 	}
+	if (dpu6 && board->display.intf != 0) {
+		fUnderrunPhys = (board->display.intf & ~0xfffffu) + 0x1000;
+		fUnderrunRegs = (volatile uint32_t *) mapPhysical(fUnderrunPhys, 0x1000, kIOMapInhibitCache);
+		fUnderrunStatus = MDP_TOP_INTR_STATUS;
+		fUnderrunClear = MDP_TOP_INTR_CLEAR;
+		fUnderrunMask = 1u << (24 + 2 * fIntfIndex);
+	} else if (board->display.intf != 0) {
+		fUnderrunPhys = board->display.intf;
+		fUnderrunRegs = (volatile uint32_t *) mapPhysical(fUnderrunPhys, 0x1000, kIOMapInhibitCache);
+		fUnderrunStatus = INTF_INTR_STATUS;
+		fUnderrunClear = INTF_INTR_CLEAR;
+		fUnderrunMask = 1u;
+	} else {
+		fUnderrunRegs = NULL;
+		fUnderrunPhys = 0;
+		fUnderrunStatus = fUnderrunClear = fUnderrunMask = 0;
+	}
 	{
+		uint32_t clkWas = 0;
+		bool clkForced = false;
+
+		if (dpu6 && fUnderrunRegs != NULL && fPipePhys == (board->display.intf & ~0xfffffu) + 0x5000) {
+			darwin_mmio_watch("mdp_top VIG0 clk_ctrl", fUnderrunPhys + MDP_TOP_CLK_CTRL_VIG0);
+			clkWas = fUnderrunRegs[MDP_TOP_CLK_CTRL_VIG0 / 4];
+			if ((clkWas & 1u) == 0) {
+				fUnderrunRegs[MDP_TOP_CLK_CTRL_VIG0 / 4] = clkWas | 1u;
+				__builtin_arm_dsb(0xf);
+				delay_for_interval(50, NSEC_PER_USEC);
+				clkForced = true;
+			}
+			darwin_mmio_watch(NULL, 0);
+		}
 		darwin_mmio_watch("the scanout pipe's SRC0_ADDR", fPipePhys + SSPP_SRC0_ADDR);
 		const uint32_t fetched = fPipeRegs[SSPP_SRC0_ADDR / 4];
 		darwin_mmio_watch(NULL, 0);
+		if (clkForced) {
+			fUnderrunRegs[MDP_TOP_CLK_CTRL_VIG0 / 4] = clkWas;
+			__builtin_arm_dsb(0xf);
+		}
 
 		if (fetched != (uint32_t) vinfo.v_physaddr) {
 			IOLog("MiniIOMobileFramebuffer: flipping: the pipe at %#x fetches %#x, not the framebuffer at %#llx: off\n",
@@ -1106,7 +1150,6 @@ IOMobileFramebuffer::flipStart(void)
 			return;
 		}
 	}
-	fIntfRegs = board->display.intf != 0 ? (volatile uint32_t *) mapPhysical(board->display.intf, 0x1000, kIOMapInhibitCache) : NULL;
 	fFlipPhys[0] = vinfo.v_physaddr;
 	fFlipVirt[0] = fBase;
 	/*
@@ -1185,9 +1228,10 @@ IOMobileFramebuffer::flipStart(void)
 	IOLog("MiniIOMobileFramebuffer: flipping: %u frames of %zu KB at %#llx %#llx %#llx, shown through the pipe at %#x (its flush bit "
 	    "%u in the control path at %#x)\n", count, frame >> 10, (unsigned long long) fFlipPhys[0], (unsigned long long) fFlipPhys[1],
 	    (unsigned long long) (count > 2 ? fFlipPhys[2] : 0), board->display.scanout_pipe, fFlipBit, board->display.ctl0);
-	if (fIntfRegs != NULL) {
-		IOLog("MiniIOMobileFramebuffer: flipping: the interface's interrupt status %#x before the first flip\n", fIntfRegs[INTF_INTR_STATUS / 4]);
-		fIntfRegs[INTF_INTR_CLEAR / 4] = 1;
+	if (fUnderrunRegs != NULL) {
+		IOLog("MiniIOMobileFramebuffer: flipping: the interface's interrupt status %#x (mask %#x) before the first flip\n",
+		    fUnderrunRegs[fUnderrunStatus / 4], fUnderrunMask);
+		fUnderrunRegs[fUnderrunClear / 4] = fUnderrunMask;
 	}
 }
 
@@ -1350,11 +1394,11 @@ IOMobileFramebuffer::flipSettle(void)
 	}
 	/* the interface starved since the last look (its underrun): counted, and in the first frames after the first flips the
 	 * sign that the controller cannot fetch this kernel's memory -- flipping undone */
-	darwin_mmio_watch("intf INTR_STATUS (flipSettle)", fIntfPhys + INTF_INTR_STATUS);
-	const uint32_t intr = fIntfRegs != NULL ? fIntfRegs[INTF_INTR_STATUS / 4] : 0;
+	darwin_mmio_watch("intf underrun INTR_STATUS (flipSettle)", fUnderrunPhys + fUnderrunStatus);
+	const uint32_t intr = fUnderrunRegs != NULL ? fUnderrunRegs[fUnderrunStatus / 4] : 0;
 	darwin_mmio_watch(NULL, 0);
-	if (fIntfRegs != NULL && (intr & 1) != 0) {
-		fIntfRegs[INTF_INTR_CLEAR / 4] = 1;
+	if (fUnderrunRegs != NULL && (intr & fUnderrunMask) != 0) {
+		fUnderrunRegs[fUnderrunClear / 4] = fUnderrunMask;
 		fStatUnderruns++;
 		if (fFlipChecks < 30) {
 			IOLog("MiniIOMobileFramebuffer: flipping: AN UNDERRUN after %u flips (%s on the panel): undone, the firmware's buffer shown "
