@@ -40,7 +40,7 @@ struct minisurf_plane {
 	uint8_t  reserved34[0x20];
 	uint8_t  compression;                   /* 0x54: 1 = compressed, then there is no base address */
 	uint8_t  reserved55[0x1b];
-	uint32_t extendedPixels[4];             /* 0x70 */
+	uint32_t extendedPixels[4];             /* 0x70: right, bottom, left, top */
 };
 
 /* What "create" and the lookups return: this header, then the planes (at least one). */
@@ -94,8 +94,8 @@ struct minisurf_shared {
 	/*
 	 * 0x34 the "bulk attachments": colour primaries, transfer function, YCbCr matrix (the byte at 0x3a), chroma
 	 * siting, gamma, HDR metadata..., 22 fields in iOS 27's IOSurface (getDirtyMask), which reads them here and
-	 * nowhere else. iOS 16.5 had 15 of them in 0x70 bytes at 0x30: written there, every surface's colour read as
-	 * shifted by 4 bytes and its YCbCr matrix as another field's byte.
+	 * nowhere else. iOS 18 has 18 of them in 0x74 bytes at 0x30 (YCbCr matrix at 0x6a), and iOS 16.5 had 15 in
+	 * 0x70 bytes at 0x30; MiniIOSurface adapts the offset from the size of SetBulkAttachments.
 	 */
 	uint8_t  attachments[0x84];             /* 0x34 */
 };

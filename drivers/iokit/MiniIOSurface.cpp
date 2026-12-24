@@ -796,17 +796,28 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
 				s->release();
 				return NULL;
 			}
+			uint32_t extRight = dictNumber(pd, "IOSurfacePlaneExtendedPixelsOnRight", 0);
+			uint32_t extBottom = dictNumber(pd, "IOSurfacePlaneExtendedPixelsOnBottom", 0);
+			uint32_t extLeft = dictNumber(pd, "IOSurfacePlaneExtendedPixelsOnLeft", 0);
+			uint32_t extTop = dictNumber(pd, "IOSurfacePlaneExtendedPixelsOnTop", 0);
+			if (extLeft > MINISURF_MAX_DIMENSION || extRight > MINISURF_MAX_DIMENSION ||
+			    extTop > MINISURF_MAX_DIMENSION || extBottom > MINISURF_MAX_DIMENSION) {
+				s->release();
+				return NULL;
+			}
 			p->bytesPerElement = (uint16_t) dictNumber(pd, "IOSurfacePlaneBytesPerElement", bpe ? bpe : 1);
 			p->elementWidth = (uint8_t) pew;
 			p->elementHeight = (uint8_t) peh;
 			p->bytesPerRow = dictNumber(pd, "IOSurfacePlaneBytesPerRow", 0);
 			if (p->bytesPerRow == 0) {
-				p->bytesPerRow = alignUp((uint64_t) ((p->width + pew - 1) / pew) * p->bytesPerElement, MINISURF_ROW_ALIGN);
+				uint64_t totalW = (uint64_t) p->width + extLeft + extRight;
+				p->bytesPerRow = alignUp(((totalW + pew - 1) / pew) * p->bytesPerElement, MINISURF_ROW_ALIGN);
 			}
 			p->size = dictNumber(pd, "IOSurfacePlaneSize", 0);
 			if (p->size == 0) {
 				/* (in 64 bits: a stride of the caller's times the rows can pass 32) */
-				uint64_t planeBytes = (uint64_t) p->bytesPerRow * ((p->height + peh - 1) / peh);
+				uint64_t totalH = (uint64_t) p->height + extTop + extBottom;
+				uint64_t planeBytes = (uint64_t) p->bytesPerRow * ((totalH + peh - 1) / peh);
 
 				if (planeBytes > MINISURF_MAX_ALLOC) {
 					s->release();
@@ -815,10 +826,11 @@ surfaceCreate(OSDictionary * props, IOReturn * error)
 				p->size = (uint32_t) planeBytes;
 			}
 			p->offset = dictNumber(pd, "IOSurfacePlaneOffset", dictNumber(pd, "IOSurfacePlaneBase", (uint32_t) needed));
-			p->extendedPixels[0] = dictNumber(pd, "IOSurfacePlaneExtendedPixelsOnLeft", 0);
-			p->extendedPixels[1] = dictNumber(pd, "IOSurfacePlaneExtendedPixelsOnRight", 0);
-			p->extendedPixels[2] = dictNumber(pd, "IOSurfacePlaneExtendedPixelsOnTop", 0);
-			p->extendedPixels[3] = dictNumber(pd, "IOSurfacePlaneExtendedPixelsOnBottom", 0);
+			/* IOSurfaceClientGetExtendedPixelsOfPlane reads +0x88=right, +0x8c=bottom, +0x90=left, +0x94=top */
+			p->extendedPixels[0] = extRight;
+			p->extendedPixels[1] = extBottom;
+			p->extendedPixels[2] = extLeft;
+			p->extendedPixels[3] = extTop;
 			if ((uint64_t) p->offset + p->size > needed) {
 				needed = (uint64_t) p->offset + p->size;
 			}
@@ -1230,7 +1242,7 @@ MiniIOSurfaceDrop(MiniIOSurface * s)
 MiniIOSurface *
 MiniIOSurfaceCreateSimple(uint32_t width, uint32_t height, uint32_t pixelFormat)
 {
-	OSDictionary * props = OSDictionary::withCapacity(4);
+	OSDictionary * props = OSDictionary::withCapacity(5);
 	MiniIOSurface * s = NULL;
 	IOReturn error;
 
@@ -1239,9 +1251,16 @@ MiniIOSurfaceCreateSimple(uint32_t width, uint32_t height, uint32_t pixelFormat)
 		return NULL;
 	}
 	OSNumber * n;
+	OSString * r;
 	n = OSNumber::withNumber(width, 32); props->setObject("IOSurfaceWidth", n); n->release();
 	n = OSNumber::withNumber(height, 32); props->setObject("IOSurfaceHeight", n); n->release();
 	n = OSNumber::withNumber(pixelFormat, 32); props->setObject("IOSurfacePixelFormat", n); n->release();
+	/* Used for IOMobileFramebuffer's default layer surface: request a contiguous scanout slot so every frame is zero-copy. */
+	r = OSString::withCString("PurpleGfxMem");
+	if (r != NULL) {
+		props->setObject("IOSurfaceMemoryRegion", r);
+		r->release();
+	}
 	s = surfaceCreate(props, &error);
 	props->release();
 	if (s != NULL) {
@@ -2317,34 +2336,63 @@ static const struct {
 	{ 0x82, 0x84 },
 };
 
+/* Shared-page bulk attachment layout detected from SetBulkAttachments (iOS 26/27: 0x34/22; iOS 18: 0x30/18; iOS 16.5: 0x30/15). */
+static uint32_t gBulkOffset = offsetof(struct minisurf_shared, attachments);
+static uint32_t gBulkFieldCount = sizeof(gBulkFields) / sizeof(gBulkFields[0]);
+
 /*
- * The request (IOSurfaceClientSetBulkAttachments, 0xa0 bytes): the structure (0x84 bytes), its size at 0x88, a mask of
- * the fields that changed at 0x90, the surface number at 0x98. (iOS 16.5's was 0x88 bytes with the size, mask and
- * surface at 0x70, 0x78 and 0x80: read so, every iOS 27 request named a surface by a colour's bytes and was dropped.)
+ * The request (IOSurfaceClientSetBulkAttachments):
+ *  - iOS 26/27 (0xa0 bytes): 0x84-byte struct at shared + 0x34, size at 0x88, mask at 0x90, sid at 0x98 (22 fields).
+ *  - iOS 18    (0x90 bytes): 0x74-byte struct at shared + 0x30, size at 0x78, mask at 0x80, sid at 0x88 (18 fields).
+ *  - iOS 16.5  (0x88 bytes): 0x70-byte struct at shared + 0x30, size at 0x70, mask at 0x78, sid at 0x80 (15 fields).
  */
 IOReturn
 IOSurfaceRootUserClient::methodSetBulkAttachments(const uint8_t * in, size_t inSize)
 {
 	uint64_t size, mask;
-	uint32_t sid;
+	uint32_t sid, bulkOff, maxSize, fieldCount;
+	size_t sizeOff, maskOff, sidOff;
 	struct minisurf_client_ref * ref;
 	IOReturn ret = kIOReturnNotFound;
 
-	if (inSize < 0x9c) {
+	if (inSize >= 0x9c) {
+		bulkOff = offsetof(struct minisurf_shared, attachments);
+		maxSize = sizeof(((struct minisurf_shared *) NULL)->attachments);
+		fieldCount = 22;
+		sizeOff = 0x88;
+		maskOff = 0x90;
+		sidOff = 0x98;
+	} else if (inSize >= 0x8c) {
+		bulkOff = 0x30;
+		maxSize = 0x74;
+		fieldCount = 18;
+		sizeOff = 0x78;
+		maskOff = 0x80;
+		sidOff = 0x88;
+	} else if (inSize >= 0x84) {
+		bulkOff = 0x30;
+		maxSize = 0x70;
+		fieldCount = 15;
+		sizeOff = 0x70;
+		maskOff = 0x78;
+		sidOff = 0x80;
+	} else {
 		return kIOReturnBadArgument;
 	}
-	memcpy(&size, in + 0x88, sizeof(size));
-	memcpy(&mask, in + 0x90, sizeof(mask));
-	memcpy(&sid, in + 0x98, sizeof(sid));
-	if (size > sizeof(((struct minisurf_shared *) NULL)->attachments)) {
+	memcpy(&size, in + sizeOff, sizeof(size));
+	memcpy(&mask, in + maskOff, sizeof(mask));
+	memcpy(&sid, in + sidOff, sizeof(sid));
+	if (size > maxSize) {
 		return kIOReturnBadArgument;
 	}
 	IOLockLock(gSurfaceLock);
+	gBulkOffset = bulkOff;
+	gBulkFieldCount = fieldCount;
 	ref = findRef(sid, false);
 	if (ref != NULL) {
-		uint8_t * attachments = ref->surface->shared()->attachments;
+		uint8_t * attachments = (uint8_t *) ref->surface->shared() + bulkOff;
 
-		for (unsigned i = 0; i < sizeof(gBulkFields) / sizeof(gBulkFields[0]); i++) {
+		for (unsigned i = 0; i < fieldCount; i++) {
 			if ((mask & (1ULL << i)) && gBulkFields[i].to <= size) {
 				memcpy(attachments + gBulkFields[i].from, in + gBulkFields[i].from, gBulkFields[i].to - gBulkFields[i].from);
 			}
@@ -2394,9 +2442,9 @@ IOSurfaceRootUserClient::trapRemoveBulkAttachments(void * p1, void * p2, void * 
 	IOLockLock(gSurfaceLock);
 	ref = findRef((uint32_t) (uintptr_t) p1, false);
 	if (ref != NULL) {
-		uint8_t * attachments = ref->surface->shared()->attachments;
+		uint8_t * attachments = (uint8_t *) ref->surface->shared() + gBulkOffset;
 
-		for (unsigned i = 0; i < sizeof(gBulkFields) / sizeof(gBulkFields[0]); i++) {
+		for (unsigned i = 0; i < gBulkFieldCount; i++) {
 			if (mask & (1ULL << i)) {
 				bzero(attachments + gBulkFields[i].from, gBulkFields[i].to - gBulkFields[i].from);
 			}
@@ -2543,7 +2591,7 @@ IOSurfaceRootUserClient::method(uint32_t selector, IOExternalMethodArguments * a
 		IOLockLock(gSurfaceLock);
 		ref = findRef((uint32_t) args->scalarInput[0], false);
 		if (ref != NULL) {
-			ref->surface->shared()->attachments[MINISURF_ATTACHMENT_YCBCR_MATRIX] = (uint8_t) args->scalarInput[1];
+			((uint8_t *) ref->surface->shared())[gBulkOffset + MINISURF_ATTACHMENT_YCBCR_MATRIX] = (uint8_t) args->scalarInput[1];
 		}
 		IOLockUnlock(gSurfaceLock);
 		return ref ? kIOReturnSuccess : kIOReturnNotFound;
