@@ -1546,10 +1546,11 @@ gpu_hfi_dump(void)
 #define GX_BOOT_LEVEL           1               /* lowest non-zero level */
 
 /*
- * dt: qcom,gpu-pwrlevels, upwards after the level of 0 Hz, with the voltage levels of Linux's sc7180.dtsi. How many of
- * them this chip may use its speed bin says (dt: qcom,gpu-pwrlevel-bins; qcom,gpu-speed-bin: a fuse).
+ * dt: qcom,gpu-pwrlevels, upwards after the level of 0 Hz, with the voltage levels of Linux's sc7180.dtsi / sm7125.dtsi.
+ * How many levels (and the top OPP frequency) this chip may use its speed bin says (dt: qcom,gpu-pwrlevel-bins;
+ * qcom,gpu-speed-bin: a fuse).
  */
-static const struct {
+static struct {
 	uint16_t mhz, vlvl;
 } gpu_levels[] = {
 	{ 0, 0 }, { 267, 64 }, { 355, 128 }, { 430, 192 }, { 565, 256 }, { 650, 320 }, { 800, 384 }, { 825, 416 },
@@ -1562,8 +1563,10 @@ static unsigned gpu_nlevels = 5;        /* (a bin nobody knows: up to 565 MHz) *
 static void
 gpu_speed_bin(void)
 {
-	static const struct { uint8_t bin, levels; } bins[] = {
-		{ 0, 8 }, { 0xae, 8 }, { 0xa9, 7 }, { 0x82, 5 }, { 0x6b, 4 }, { 0x9f, 6 },
+	/* (sm7125 qcom,gpu-pwrlevel-bins: some bins share levels 0..N-2 and cap the top OPP at a lower MHz) */
+	static const struct { uint8_t bin, levels; uint16_t top_mhz, top_vlvl; } bins[] = {
+		{ 0, 8, 825, 416 }, { 0xae, 8, 825, 416 }, { 0xa9, 7, 800, 384 },
+		{ 0x9f, 7, 750, 384 }, { 0x82, 6, 610, 320 }, { 0x6b, 5, 504, 256 },
 	};
 	vm_offset_t fuse = ml_io_map(QFPROM_SPEED_BIN & ~0xfff, 0x1000);
 	uint32_t bin;
@@ -1575,6 +1578,8 @@ gpu_speed_bin(void)
 	for (unsigned i = 0; i < sizeof(bins) / sizeof(bins[0]); i++) {
 		if (bins[i].bin == bin) {
 			gpu_nlevels = bins[i].levels;
+			gpu_levels[gpu_nlevels - 1].mhz = bins[i].top_mhz;
+			gpu_levels[gpu_nlevels - 1].vlvl = bins[i].top_vlvl;
 		}
 	}
 	printf("a618: speed bin %#x: up to %u MHz\n", bin, gpu_levels[gpu_nlevels - 1].mhz);
