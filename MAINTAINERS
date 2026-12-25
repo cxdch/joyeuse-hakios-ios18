@@ -29,6 +29,7 @@ F:	drivers/board/audio.c
 F:	drivers/board/sound.c
 F:	drivers/board/speaker.c
 F:	drivers/board/miatoll_speaker.c
+F:	drivers/board/miatoll_earpiece.c
 F:	drivers/board/mic.c
 F:	drivers/board/guard.c
 F:	drivers/board/adsp.c

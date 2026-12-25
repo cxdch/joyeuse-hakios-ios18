@@ -665,10 +665,10 @@ play_effect(unsigned effect)
 #define ACTIVE_US               30000           /* a write that was not silence counts for this long */
 #define SILENT_BELOW            256             /* of 32768: samples no larger are silence */
 #define TAP_US                  60000           /* longer than this, and it is a vibration, not a tap */
-#define SETTLE_US               5000            /* how long Darwin's waveform is listened to before a tap: its loudness */
+#define SETTLE_US               4000            /* how long Darwin's waveform is listened to before a tap: its loudness */
 #define FOLLOW_US               20000           /* how often a vibration's strength follows Darwin's */
-/* SETTLE_US (5 ms) + ~1 ms poll + ~7 ms start_waveform() I2C + ~18 ms open-loop LRA rise = ~31 ms */
-#define HAPTIC_LATENCY_FRAMES   (31 * DARWIN_AUDIO_RATE / 1000)
+/* SETTLE_US (4 ms) + ~1 ms poll + ~7 ms start_waveform() I2C + ~25 ms LRA/haptic ring rise = ~37 ms */
+#define HAPTIC_LATENCY_FRAMES   (37 * DARWIN_AUDIO_RATE / 1000)
 
 #define TOLD_EVENTS             24              /* the first so many taps and vibrations are each said */
 

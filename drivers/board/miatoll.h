@@ -32,6 +32,16 @@ bool miatoll_speaker_healthy(void);
 void miatoll_speaker_stop(void);
 void miatoll_speaker_quiesce(void);
 uint32_t miatoll_speaker_monitor(bool tell);
+void miatoll_speaker_set_stereo(bool stereo);
+/* the WCD9375 top earpiece, for stereo sound=3..4 on miatoll (FL earpiece + FR bottom TAS2562): miatoll_earpiece.c */
+bool miatoll_earpiece_enabled(void);
+bool miatoll_earpiece_prepare(void);
+bool miatoll_earpiece_start(void);
+bool miatoll_earpiece_volume(uint32_t below, uint32_t step_ms);
+int miatoll_earpiece_vol_db(void);
+void miatoll_earpiece_stop(void);
+void miatoll_earpiece_teardown(void);
+void miatoll_earpiece_quiesce(void);
 /* the radio, a WCN3990 whose firmware is the modem's (wifi=1 with modem=1): wifi.c, mpss.c, lx.c */
 bool darwin_wifi_modem_firmware_ready(void);    /* the modem's Wi-Fi firmware is ready: true if the radio's driver is started on it */
 bool darwin_mpss_soc_serial(uint32_t *serial);  /* the SoC's serial number, from the shared memory */

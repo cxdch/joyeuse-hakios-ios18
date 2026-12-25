@@ -160,8 +160,10 @@ darwin_adsp_apr(uint8_t service, uint16_t port, uint32_t token __unused, uint32_
 	case DSP_SILENT:
 		return false;
 	case DSP_OWN_ANSWER:
-		answer->opcode = opcode + 1;
-		answer->length = 4;
+		answer->opcode = opcode == ADM_CMD_DEVICE_OPEN_V5 ? ADM_CMDRSP_DEVICE_OPEN_V5 : opcode + 1;
+		answer->length = 8;
+		answer->words[0] = 0;
+		answer->words[1] = 10 + n;
 		return true;
 	case DSP_RESULT:
 	case DSP_ANOTHER_RESULT:
@@ -204,6 +206,21 @@ bool darwin_speaker_healthy(void) { return speakers_play; }
 void darwin_speaker_stop(void) { speaker_stops++; }
 void darwin_speaker_quiesce(void) { }
 uint32_t darwin_speaker_monitor(bool tell __unused) { return 0; }
+/* miatoll earpiece & stereo stubs (board/miatoll_earpiece.c, board/miatoll_speaker.c), controllable by stereo scenarios */
+static bool ear_stub_enabled, ear_stub_prepare_ok, ear_stub_start_ok = true;
+static unsigned ear_stub_starts, ear_stub_stops, ear_stub_teardowns __unused;
+static bool speaker_stub_stereo;
+static uint32_t ear_stub_last_below = UINT32_MAX;
+static int ear_stub_vol_db;
+bool miatoll_earpiece_enabled(void) { return ear_stub_enabled; }
+bool miatoll_earpiece_prepare(void) { return ear_stub_prepare_ok; }
+bool miatoll_earpiece_start(void) { ear_stub_starts++; return ear_stub_start_ok; }
+bool miatoll_earpiece_volume(uint32_t b, uint32_t step_ms __unused) { ear_stub_last_below = b; return ear_stub_start_ok; }
+int miatoll_earpiece_vol_db(void) { return ear_stub_vol_db; }
+void miatoll_earpiece_stop(void) { ear_stub_stops++; }
+void miatoll_earpiece_teardown(void) { ear_stub_teardowns++; }
+void miatoll_earpiece_quiesce(void) { }
+void miatoll_speaker_set_stereo(bool stereo) { speaker_stub_stereo = stereo; }
 void darwin_guard_configure(bool hpf __unused, uint32_t gain __unused) { }
 /* the level the guard was last told; a period in the guard can be held there until the guard is told it is silent */
 static volatile uint32_t guard_attenuation;
@@ -832,6 +849,105 @@ far_under_and_darwin_under_that(void)
 	pthread_join(thread, NULL);
 }
 
+/*
+ * miatoll defaults to -3.0 dB (sound_below=24) instead of -30.0 dB, and routes ASM session 1 to BOTH COPPs
+ * (0x1004 TERTIARY_MI2S_RX + 0xb030 RX_CDC_DMA_RX_0) when the earpiece is active, falling back cleanly to
+ * mono if earpiece bring-up or dual-COPP routing fails.
+ */
+static void
+miatoll_stereo_and_volume(void)
+{
+	/* Verify miatoll default below=24 and explicit sound_below override */
+	miatoll = true;
+	below = miatoll ? MIATOLL_DEFAULT_BELOW : 240;
+	boot_args = "sound=4";
+	PE_parse_boot_argn("sound_below", &below, sizeof(below));
+	CHECK(below == 24, "miatoll default below is 24 (-3.0 dB), got %u", below);
+	boot_args = "sound=4 sound_below=80";
+	PE_parse_boot_argn("sound_below", &below, sizeof(below));
+	CHECK(below == 80, "sound_below overrides default, got %u", below);
+
+	/* Earpiece AFE port 0xb030 start and dual-COPP stereo stream_on() */
+	pause_ms = 0;
+	ear_prepared = true;
+	ear_port_on = false;
+	dsp_put = dsp_asked = 0;
+	dsp_will(DSP_RESULT, 0);        /* AFE_PORT_CMD_SET_PARAM_V2 (0xb030) */
+	dsp_will(DSP_RESULT, 0);        /* AFE_PORT_CMD_DEVICE_START (0xb030) */
+	CHECK(ear_afe_on() && ear_port_on, "ear_afe_on starts RX_CDC_DMA_RX_0: %s", log_text);
+	CHECK(dsp_heard[0].service == APR_SVC_AFE && dsp_heard[0].opcode == AFE_PORT_CMD_SET_PARAM_V2 &&
+	    dsp_heard[1].opcode == AFE_PORT_CMD_DEVICE_START, "AFE commands sent for 0xb030");
+
+	dsp_put = dsp_asked = 0;
+	dsp_will(DSP_OWN_ANSWER, 0);    /* ASM_CMD_SHARED_MEM_MAP_REGIONS */
+	dsp_will(DSP_OWN_ANSWER, 0);    /* ADM_CMD_DEVICE_OPEN_V5 (0x1004) */
+	dsp_will(DSP_OWN_ANSWER, 0);    /* ADM_CMD_DEVICE_OPEN_V5 (0xb030) */
+	dsp_will(DSP_RESULT, 0);        /* ASM_STREAM_CMD_OPEN_WRITE_V3 */
+	dsp_will(DSP_RESULT, 0);        /* ADM_CMD_MATRIX_MAP_ROUTINGS_V5 (copps=2) */
+	dsp_will(DSP_RESULT, 0);        /* ASM_DATA_CMD_MEDIA_FMT_UPDATE_V2 */
+	dsp_will(DSP_RESULT, 0);        /* ASM_SESSION_CMD_RUN_V2 */
+	CHECK(stream_on() && copp_open && ear_copp_open, "dual-COPP stereo stream opened: %s", log_text);
+	CHECK(dsp_heard[1].port == PORT && dsp_heard[2].port == MIATOLL_EAR_PORT &&
+	    logged("session 1 routed to both device paths (stereo)"), "both COPPs opened & routed: %s", log_text);
+
+	dsp_put = dsp_asked = 0;
+	dsp_will(DSP_RESULT, 0);        /* ASM_STREAM_CMD_CLOSE */
+	dsp_will(DSP_RESULT, 0);        /* ADM_CMD_DEVICE_CLOSE_V5 (ear_copp) */
+	dsp_will(DSP_RESULT, 0);        /* ADM_CMD_DEVICE_CLOSE_V5 (copp) */
+	dsp_will(DSP_RESULT, 0);        /* ASM_CMD_SHARED_MEM_UNMAP_REGIONS */
+	stream_off();
+	CHECK(!stream_open && !ear_copp_open && !copp_open, "stream_off closed both COPPs");
+
+	dsp_put = dsp_asked = 0;
+	dsp_will(DSP_RESULT, 0);        /* AFE_PORT_CMD_DEVICE_STOP (0xb030) */
+	ear_afe_off();
+	CHECK(!ear_port_on && dsp_heard[0].opcode == AFE_PORT_CMD_DEVICE_STOP, "ear_afe_off stops 0xb030");
+
+	/* Watcher starts earpiece at -3.0 dB alongside bottom speaker, then falls back cleanly if earpiece fails */
+	{
+		pthread_t thread;
+
+		below = 24;
+		ear_active = true;
+		ear_stub_start_ok = true;
+		ear_stub_starts = ear_stub_stops = 0;
+		ear_stub_last_below = UINT32_MAX;
+		speaker_stub_stereo = true;
+		playing(&thread);
+		CHECK(ear_stub_starts == 1 && ear_stub_last_below == 24, "earpiece started at 24 (-3 dB): starts=%u below=%u",
+		    ear_stub_starts, ear_stub_last_below);
+		/* Earpiece volume failure degrades to mono without silencing bottom speaker */
+		ear_stub_start_ok = false;
+		darwin_below = 16;
+		darwin_generation = 1;
+		WAIT_FOR(!ear_active, 2000);
+		CHECK(!ear_active && !speaker_stub_stereo && !cut_off, "earpiece fault fell back to mono without cut_off");
+		stopping = true;
+		pthread_join(thread, NULL);
+	}
+
+	/* Verify earpiece_condition(): limits FL peaks to <= 9222 at +6 dB (-5.0 dBFS post-Bolero) while leaving FR untouched */
+	{
+		int16_t buf[64 * 2];
+
+		for (unsigned i = 0; i < 64; i++) {
+			buf[2 * i] = (i & 1) ? 28000 : -28000;
+			buf[2 * i + 1] = 25000;
+		}
+		ear_hpf_x = ear_hpf_y = 0;
+		ear_env = 0;
+		ear_stub_vol_db = 6;
+		earpiece_condition(buf, 64);
+		for (unsigned i = 0; i < 64; i++) {
+			int32_t fl = buf[2 * i] < 0 ? -buf[2 * i] : buf[2 * i];
+
+			CHECK(fl <= 9223, "FL limited for +6 dB Bolero boost: got %d at %u", fl, i);
+			CHECK(buf[2 * i + 1] == 25000, "FR bottom speaker untouched: got %d at %u", buf[2 * i + 1], i);
+		}
+		ear_stub_vol_db = 0;
+	}
+}
+
 int
 main(int argc, char **argv)
 {
@@ -850,6 +966,7 @@ main(int argc, char **argv)
 		{ "smmu_taken_meanwhile", smmu_taken_meanwhile, 1 }, { "a_write_not_sent_is_tried_again", a_write_not_sent_is_tried_again, 1 },
 		{ "a_write_as_the_watcher_looks", a_write_as_the_watcher_looks, 1 },
 		{ "far_under_and_darwin_under_that", far_under_and_darwin_under_that, 1 },
+		{ "miatoll_stereo_and_volume", miatoll_stereo_and_volume, 1 },
 	};
 	char name[64];
 	const char *colon;

@@ -100,6 +100,7 @@ extern lck_mtx_t darwin_smmu_lock;
 static LCK_GRP_DECLARE(sound_lock_group, "darwin-sound");
 static LCK_MTX_DECLARE(sound_lock, &sound_lock_group);  /* the path being set up or taken down */
 
+#define MIATOLL_DEFAULT_BELOW   24u     /* miatoll default: -3.0 dB under Android's level (guarded by board/guard.c's 3 dB peak ceiling) */
 static uint32_t level, seconds = 3, below = 240, pause_ms = 1000, gain = DARWIN_GUARD_MAX_GAIN;
 static uint32_t guard_as = UINT32_MAX;  /* boot-arg sound_guard_as=N: the guard reckons the amplifiers at most N under (a test) */
 static uint32_t latency_ms = UINT32_MAX;        /* boot-arg sound_latency_ms=MS: override reported speaker latency (UINT32_MAX: auto) */
@@ -355,6 +356,8 @@ command(const char *what, uint8_t service, uint16_t port, uint32_t opcode, const
 #define CLOCK_TER_MI2S_IBIT     0x104
 #define CLOCK_COUPLE_NO         1
 #define AFE_PARAM_ID_I2S_CONFIG 0x0001020du
+#define AFE_PARAM_ID_CODEC_DMA_CONFIG 0x000102b8u
+#define MIATOLL_EAR_PORT        0xb030u         /* RX_CDC_DMA_RX_0: Bolero RX_MACRO -> WCD9375 top earpiece */
 #define I2S_SD0                 1
 #define I2S_STEREO              1
 #define I2S_WS_INTERNAL         1
@@ -400,6 +403,11 @@ struct afe_i2s {
 	uint16_t data_format, reserved;
 } __attribute__((packed));
 
+struct afe_codec_dma {
+	uint32_t version, rate;
+	uint16_t bits, format, channels, mask;
+} __attribute__((packed));
+
 struct afe_slot_mapping {
 	uint32_t version;
 	uint16_t channels, bits;
@@ -424,15 +432,15 @@ afe_service_param(const char *what, uint32_t module, uint32_t param, const void 
 	return command(what, APR_SVC_AFE, 0, AFE_SVC_CMD_SET_PARAM, packet, 16 + (uint32_t)sizeof(*p) + size, 0, NULL);
 }
 
-/* A parameter of the port. */
+/* A parameter of an AFE port. */
 static bool
-afe_port_param(const char *what, uint32_t module, uint32_t param, const void *data, uint16_t size)
+afe_port_param_on(uint16_t port_id, const char *what, uint32_t module, uint32_t param, const void *data, uint16_t size)
 {
 	uint8_t packet[16 + sizeof(struct afe_param) + 64];
 	struct afe_param *p = (struct afe_param *)(packet + 16);
 
 	bzero(packet, sizeof(packet));
-	*(uint16_t *)packet = PORT;
+	*(uint16_t *)packet = port_id;
 	*(uint16_t *)(packet + 2) = (uint16_t)(sizeof(*p) + size);
 	p->module = module;
 	p->param = param;
@@ -441,7 +449,42 @@ afe_port_param(const char *what, uint32_t module, uint32_t param, const void *da
 	return command(what, APR_SVC_AFE, 0, AFE_PORT_CMD_SET_PARAM_V2, packet, 16 + (uint32_t)sizeof(*p) + size, 0, NULL);
 }
 
+/* A parameter of the primary port. */
+static bool
+afe_port_param(const char *what, uint32_t module, uint32_t param, const void *data, uint16_t size)
+{
+	return afe_port_param_on(PORT, what, module, param, data, size);
+}
+
 static bool clock_on, group_on, port_on;
+static bool ear_prepared, ear_port_on, ear_copp_open, ear_active;
+static uint32_t ear_copp;
+
+static bool
+ear_afe_on(void)
+{
+	struct afe_codec_dma dma = { 1, RATE, 16, 0, 2, 0x03 };
+	uint16_t start[2] = { MIATOLL_EAR_PORT, 0 };
+
+	if (!afe_port_param_on(MIATOLL_EAR_PORT, "the earpiece port 0xb030 (RX_CDC_DMA_RX_0): 2 channels of 16 bits at 48 kHz",
+	    AFE_MODULE_AUDIO_DEV_INTERFACE, AFE_PARAM_ID_CODEC_DMA_CONFIG, &dma, sizeof(dma))) {
+		return false;
+	}
+	ear_port_on = command("the earpiece port 0xb030, started", APR_SVC_AFE, 0, AFE_PORT_CMD_DEVICE_START,
+	    start, sizeof(start), 0, NULL);
+	return ear_port_on;
+}
+
+static void
+ear_afe_off(void)
+{
+	uint16_t stop[2] = { MIATOLL_EAR_PORT, 0 };
+
+	if (ear_port_on) {
+		command("the earpiece port 0xb030, stopped", APR_SVC_AFE, 0, AFE_PORT_CMD_DEVICE_STOP, stop, sizeof(stop), 0, NULL);
+		ear_port_on = false;
+	}
+}
 
 static bool
 afe_clock(bool on)
@@ -518,6 +561,7 @@ afe_off(void)
 	uint16_t stop[2] = { PORT, 0 };
 	struct afe_group_enable disable = { GROUP, 0 };
 
+	ear_afe_off();
 	if (port_on) {
 		command("the port, stopped", APR_SVC_AFE, 0, AFE_PORT_CMD_DEVICE_STOP, stop, sizeof(stop), 0, NULL);
 		port_on = false;
@@ -942,14 +986,62 @@ stream_on(void)
 	copp = answer.words[1] & 0xffff;        /* (the upper half is reserved) */
 	route.copp[0] = (uint16_t)copp;
 	say("sound: the device path is open: COPP %u\n", copp);
+	if (ear_port_on) {
+		struct {
+			uint16_t flags, mode, endpoint1, endpoint2;
+			uint32_t topology;
+			uint16_t channels, bits;
+			uint32_t rate;
+			uint8_t map[8];
+		} __attribute__((packed)) ear_open = { 0, ADM_PATH_PLAYBACK, MIATOLL_EAR_PORT, 0xffff, ADM_TOPOLOGY_NONE,
+			                               2, 16, RATE, { PCM_CHANNEL_FL, PCM_CHANNEL_FR } };
+
+		if (command("a device path to the earpiece port 0xb030: playback, no processing, 2 channels of 16 bits at 48 kHz",
+		    APR_SVC_ADM, MIATOLL_EAR_PORT, ADM_CMD_DEVICE_OPEN_V5, &ear_open, sizeof(ear_open),
+		    ADM_CMDRSP_DEVICE_OPEN_V5, &answer) && answer.words[0] == 0) {
+			ear_copp_open = true;
+			ear_copp = answer.words[1] & 0xffff;
+			route.copps = 2;
+			route.copp[1] = (uint16_t)ear_copp;
+			say("sound: the earpiece device path is open: COPP %u\n", ear_copp);
+		} else {
+			say("sound: the earpiece device path was refused; falling back to mono bottom speaker\n");
+			ear_afe_off();
+			if (ear_prepared) {
+				miatoll_earpiece_teardown();
+				ear_prepared = false;
+			}
+		}
+	}
 	if (!command("the stream, opened for writing: 16-bit linear PCM, no processing", APR_SVC_ASM, STREAM_PORT,
 	    ASM_STREAM_CMD_OPEN_WRITE_V3, &write, sizeof(write), 0, NULL)) {
 		return false;
 	}
 	stream_open = true;
-	return command("session 1 routed to the device path", APR_SVC_ADM, 0, ADM_CMD_MATRIX_MAP_ROUTINGS_V5, &route, sizeof(route),
-	           0, NULL) &&
-	       command("the stream's format: 2 channels of 16 bits at 48 kHz, left and right", APR_SVC_ASM, STREAM_PORT,
+	if (!command(route.copps == 2 ? "session 1 routed to both device paths (stereo)" : "session 1 routed to the device path",
+	    APR_SVC_ADM, 0, ADM_CMD_MATRIX_MAP_ROUTINGS_V5, &route, sizeof(route), 0, NULL)) {
+		if (route.copps != 2) {
+			return false;
+		}
+		say("sound: dual-COPP stereo routing refused; falling back to mono bottom speaker\n");
+		if (ear_copp_open) {
+			command("the earpiece device path, closed", APR_SVC_ADM, (uint16_t)ear_copp, ADM_CMD_DEVICE_CLOSE_V5,
+			    NULL, 0, 0, NULL);
+			ear_copp_open = false;
+		}
+		ear_afe_off();
+		if (ear_prepared) {
+			miatoll_earpiece_teardown();
+			ear_prepared = false;
+		}
+		route.copps = 1;
+		route.copp[1] = 0;
+		if (!command("session 1 routed to the device path (mono fallback)", APR_SVC_ADM, 0,
+		    ADM_CMD_MATRIX_MAP_ROUTINGS_V5, &route, sizeof(route), 0, NULL)) {
+			return false;
+		}
+	}
+	return command("the stream's format: 2 channels of 16 bits at 48 kHz, left and right", APR_SVC_ASM, STREAM_PORT,
 	           ASM_DATA_CMD_MEDIA_FMT_UPDATE_V2, &format, sizeof(format), 0, NULL) &&
 	       command("the session, run", APR_SVC_ASM, STREAM_PORT, ASM_SESSION_CMD_RUN_V2, run, sizeof(run), 0, NULL);
 }
@@ -962,6 +1054,10 @@ stream_off(void)
 	if (stream_open) {
 		command("the stream, closed", APR_SVC_ASM, STREAM_PORT, ASM_STREAM_CMD_CLOSE, NULL, 0, 0, NULL);
 		stream_open = false;
+	}
+	if (ear_copp_open) {
+		command("the earpiece device path, closed", APR_SVC_ADM, (uint16_t)ear_copp, ADM_CMD_DEVICE_CLOSE_V5, NULL, 0, 0, NULL);
+		ear_copp_open = false;
 	}
 	if (copp_open) {
 		command("the device path, closed", APR_SVC_ADM, (uint16_t)copp, ADM_CMD_DEVICE_CLOSE_V5, NULL, 0, 0, NULL);
@@ -1114,7 +1210,54 @@ static volatile uint32_t ring_head, ring_tail;  /* frames: written by the sink, 
 static volatile uint64_t last_sound_us;         /* when the latest write that was not silence came */
 static volatile bool feeder_runs, watcher_runs;
 static uint64_t fed_frames, silent_frames, darwin_frames, dropped_frames;
+static bool ring_primed;                        /* miatoll jitter cushion: let one extra period accumulate before draining */
+static uint32_t ring_prime_waits, ring_shortfalls;
+static int64_t ear_hpf_x, ear_hpf_y;            /* 400 Hz 1st-order HPF state for FL (top earpiece) */
+static uint64_t ear_env;                        /* smooth peak limiter envelope for FL before Bolero digital boost */
 static volatile bool cut_off;                   /* the amplifiers given up on: none of Darwin's sound goes to the DSP */
+
+/*
+ * Condition channel 0 (FL, WCD9375 top earpiece) right after guard.c without touching channel 1 (FR, bottom TAS2562):
+ *   1. 1st-order 500 Hz high-pass filter (alpha = 0.93857 = 30755/32768 at 48 kHz) strips low bass excursion that
+ *      would rattle the small earpiece diaphragm while leaving vocals/treble intact (bottom speaker carries 200+ Hz).
+ *   2. Smooth peak limiter (43 ms release, matching guard.c) keeps FL peaks at <= -5.0 dBFS (18400) *after* Bolero's
+ *      RX0_VOL_CTL digital boost so positive digital boost lifts mid/high loudness cleanly below the EAR PA buzz knee.
+ */
+static void
+earpiece_condition(int16_t *frames, uint32_t count)
+{
+	static const uint32_t ceiling_db[19] = {
+		18400, 16400, 14616, 13026, 11609, 10347, 9222, 8219, 7325, 6528,
+		5818,  5186,  4622,  4119,  3671,  3272,  2916, 2599, 2317,
+	};
+	int boost_db = miatoll_earpiece_vol_db();
+	uint32_t ceiling = boost_db > 0 ? ceiling_db[boost_db > 18 ? 18 : boost_db] : 32767;
+
+	for (uint32_t i = 0; i < count; i++) {
+		int64_t x = frames[2 * i];
+		int64_t y = (30755 * (ear_hpf_y + x - ear_hpf_x)) >> 15;
+		uint64_t mag;
+
+		ear_hpf_x = x;
+		ear_hpf_y = y;
+		mag = (uint64_t)(y < 0 ? -y : y);
+		ear_env -= ear_env >> 11;
+		if ((mag << 16) > ear_env) {
+			ear_env = mag << 16;
+		}
+		if (boost_db > 0 && ear_env > ((uint64_t)ceiling << 16)) {
+			uint64_t scale = ((uint64_t)ceiling << 32) / ear_env;
+
+			y = (y * (int64_t)scale) >> 16;
+		}
+		if (y > 32767) {
+			y = 32767;
+		} else if (y < -32768) {
+			y = -32768;
+		}
+		frames[2 * i] = (int16_t)y;
+	}
+}
 static volatile uint32_t darwin_peak;              /* the largest sample since the amplifiers last started */
 
 /* From the writer's thread, under board/audio.c's lock: never waits. */
@@ -1168,12 +1311,13 @@ guard_say(const char *when, bool quiet)
 	}
 	/* (levels at the speakers: dB under a full-scale square wave at Android's level; gains in dB) */
 	say("sound: the guard%s: peaks in %u, out %u (of 32768); gain now %s dB, least %s dB, held down by the 0.2 s/3 s/60 s "
-	    "averages in %u/%u/%u of %u periods; peaks limited in %u frames (by %s dB at most); averages %s/%s/%s dB\n",
+	    "averages in %u/%u/%u of %u periods; peaks limited in %u frames (by %s dB at most); averages %s/%s/%s dB"
+	    "%s%u underflows, %u ring shortfalls\n",
 	    when, r.peak_in, r.peak_out, db_text(t[0], darwin_guard_decibels(r.gain * r.gain >> 30)),
 	    db_text(t[1], darwin_guard_decibels(r.least_gain * r.least_gain >> 30)), r.rms_blocks, r.fast_blocks, r.slow_blocks,
 	    r.blocks, r.limited_frames, db_text(t[2], darwin_guard_decibels((uint64_t)r.least_peak_gain * r.least_peak_gain >> 2)),
 	    db_text(t[3], darwin_guard_decibels(r.rms)), db_text(t[4], darwin_guard_decibels(r.fast)),
-	    db_text(t[5], darwin_guard_decibels(r.slow)));
+	    db_text(t[5], darwin_guard_decibels(r.slow)), "; ", underflows, ring_shortfalls);
 }
 
 /*
@@ -1185,19 +1329,61 @@ period_fill_darwin(unsigned period)
 {
 	int16_t *samples = (int16_t *)(buffer + 4096 * period);
 	uint32_t bytes = period_frames * 4;
-	uint32_t tail = ring_tail, available = ring_head - tail, n = available < period_frames ? available : period_frames;
-	uint32_t kept = cut_off ? 0 : n;
+	uint32_t tail = ring_tail, available = ring_head - tail;
+	uint32_t cushion = miatoll ? period_frames : 0;
+	uint32_t n, kept;
+
+	if (cushion != 0 && !ring_primed) {
+		if (available == 0) {
+			ring_prime_waits = 0;
+		} else if (available < period_frames + cushion && ring_prime_waits < 2) {
+			/* Let CoreAudio's 512-frame IO callbacks build a 1-period jitter cushion before draining */
+			ring_prime_waits++;
+			available = 0;
+		} else {
+			ring_primed = true;
+			ring_prime_waits = 0;
+		}
+	} else if (ring_primed && available == 0) {
+		ring_primed = false;
+	}
+	n = available < period_frames ? available : period_frames;
+	kept = cut_off ? 0 : n;
 
 	OSMemoryBarrier();
 	for (uint32_t i = 0; i < kept; i++) {
 		samples[2 * i] = ring[2 * ((tail + i) % RING_FRAMES)];
 		samples[2 * i + 1] = ring[2 * ((tail + i) % RING_FRAMES) + 1];
 	}
-	bzero(samples + 2 * kept, (period_frames - kept) * 4);
+	if (miatoll && kept > 0 && kept < period_frames) {
+		/* Smooth 0.67 ms declick ramp to zero so partial periods on miatoll never click or crackle */
+		uint32_t tail_left = period_frames - kept;
+		uint32_t ramp = tail_left < 32 ? tail_left : 32;
+		int32_t last_l = samples[2 * (kept - 1)], last_r = samples[2 * (kept - 1) + 1];
+
+		if (ring_primed) {
+			ring_shortfalls++;
+			ring_primed = false;
+		}
+		for (uint32_t i = 0; i < ramp; i++) {
+			int32_t w = (int32_t)(ramp - 1 - i);
+
+			samples[2 * (kept + i)] = (int16_t)(last_l * w / (int32_t)ramp);
+			samples[2 * (kept + i) + 1] = (int16_t)(last_r * w / (int32_t)ramp);
+		}
+		if (tail_left > ramp) {
+			bzero(samples + 2 * (kept + ramp), (tail_left - ramp) * 4);
+		}
+	} else if (kept < period_frames) {
+		bzero(samples + 2 * kept, (period_frames - kept) * 4);
+	}
 	OSMemoryBarrier();
 	ring_tail = tail + n;
 	/* the guard, on every period, silence too: its filter and its averages go on (board/guard.c) */
 	darwin_guard_process(samples, period_frames);
+	if (miatoll && ear_active) {
+		earpiece_condition(samples, period_frames);
+	}
 	/*
 	 * (and looked at again after it: the amplifiers given up on while this period was in the guard, it may have gone
 	 * through as nothing that reaches the speakers -- DARWIN_GUARD_SILENT, no limit -- and is not sent)
@@ -1230,6 +1416,12 @@ feeder_thread(__unused void *parameter, __unused wait_result_t result)
 	uint32_t unsent = 0;
 
 	returned = 0;
+	ring_primed = false;
+	ring_prime_waits = 0;
+	ring_shortfalls = 0;
+	ear_hpf_x = 0;
+	ear_hpf_y = 0;
+	ear_env = 0;
 	for (unsigned p = 0; p < periods; p++) {
 		period_fill_darwin(p);
 		if (period_write(p)) {
@@ -1272,9 +1464,10 @@ feeder_thread(__unused void *parameter, __unused wait_result_t result)
 		}
 		sleep_ms(miatoll ? 1 : 2);
 	}
-	say("sound: the feeder stops: %u periods written (%u could not be sent), %u given back (%u with an error), %u underflows; "
-	    "from Darwin %llu frames came, %llu went to the DSP, %llu were dropped (the amplifiers given up on), %llu of silence "
-	    "filled in\n", sent, failed, written_done, write_errors, underflows, darwin_frames, fed_frames, dropped_frames, silent_frames);
+	say("sound: the feeder stops: %u periods written (%u could not be sent), %u given back (%u with an error), %u underflows, "
+	    "%u ring shortfalls; from Darwin %llu frames came, %llu went to the DSP, %llu were dropped (the amplifiers given up on), "
+	    "%llu of silence filled in\n", sent, failed, written_done, write_errors, underflows, ring_shortfalls, darwin_frames,
+	    fed_frames, dropped_frames, silent_frames);
 	feeder_runs = false;
 	thread_terminate(current_thread());
 }
@@ -1313,6 +1506,9 @@ give_up(void)
 {
 	if (!cut_off) {
 		say("sound: THE AMPLIFIERS ARE GIVEN UP ON: silence goes to the DSP in place of what Darwin plays, until the run ends\n");
+	}
+	if (ear_active) {
+		miatoll_earpiece_stop();
 	}
 	cut_off = true;
 	OSMemoryBarrier();
@@ -1360,6 +1556,9 @@ watch(void)
 				guard_off(true);
 				if (on) {
 					darwin_speaker_stop();
+					if (ear_active) {
+						miatoll_earpiece_stop();
+					}
 					on = false;
 					if (!darwin_speaker_healthy()) {
 						give_up();      /* (the stop failed: both were powered down at once) */
@@ -1371,6 +1570,11 @@ watch(void)
 				on = false;
 				given_up = true;
 			} else if (!given_up) {
+				if (on && ear_active && !miatoll_earpiece_volume(below + extra, 1)) {
+					miatoll_earpiece_stop();
+					ear_active = false;
+					miatoll_speaker_set_stereo(false);
+				}
 				guard_level(below + extra);
 			}
 		}
@@ -1384,6 +1588,12 @@ watch(void)
 				given_up = true;
 				last_look = now_us();
 			} else {
+				if (ear_active && (!miatoll_earpiece_start() || !miatoll_earpiece_volume(below + extra, 1))) {
+					say("sound: earpiece did not start; continuing in mono on bottom speaker\n");
+					miatoll_earpiece_stop();
+					ear_active = false;
+					miatoll_speaker_set_stereo(false);
+				}
 				on = true;
 				guard_on = true;
 				last_look = now_us();
@@ -1400,6 +1610,9 @@ watch(void)
 			    darwin_peak);
 			guard_off(false);
 			darwin_speaker_stop();
+			if (ear_active) {
+				miatoll_earpiece_stop();
+			}
 			on = false;
 			if (!darwin_speaker_healthy()) {
 				give_up();              /* (the stop failed: both were powered down at once) */
@@ -1471,8 +1684,16 @@ take_down(void)
 	if (running && !taken_down) {
 		taken_down = true;
 		darwin_speaker_stop();
+		if (ear_prepared) {
+			miatoll_earpiece_stop();
+		}
+		ear_active = false;
 		stream_off();
 		afe_off();
+		if (ear_prepared) {
+			miatoll_earpiece_teardown();
+			ear_prepared = false;
+		}
 		pins_off();
 		lck_mtx_lock(&darwin_smmu_lock);
 		shared_put(0);
@@ -1526,6 +1747,16 @@ sound_thread(__unused void *parameter, __unused wait_result_t result)
 	if (!afe_on()) {
 		goto out;
 	}
+	if (miatoll && level >= 3 && miatoll_earpiece_enabled()) {
+		if (miatoll_earpiece_prepare()) {
+			ear_prepared = true;
+			if (!ear_afe_on()) {
+				say("sound: earpiece AFE port 0xb030 failed; falling back to mono bottom speaker\n");
+				miatoll_earpiece_teardown();
+				ear_prepared = false;
+			}
+		}
+	}
 	sleep_ms(20);
 	say("sound: %s\n", tdm_clock_runs() ? "THE TDM CLOCK AND FRAME SYNC RUN at the pins" :
 	    "THE PINS DO NOT SHOW A RUNNING TDM CLOCK");
@@ -1539,6 +1770,10 @@ sound_thread(__unused void *parameter, __unused wait_result_t result)
 	}
 	if (!stream_on()) {
 		goto out;
+	}
+	if (miatoll) {
+		ear_active = ear_prepared && ear_port_on && ear_copp_open;
+		miatoll_speaker_set_stereo(ear_active);
 	}
 	if (level == 4) {
 		thread_t feeder;
@@ -1572,8 +1807,9 @@ sound_thread(__unused void *parameter, __unused wait_result_t result)
 
 			darwin_audio_set_latency(frames);
 		}
-		say("sound: WHAT DARWIN PLAYS GOES TO THE SPEAKERS from here on, %u.%03u dB under Android's level (%u x %u ms DSP queue), "
-		    "until the run ends\n", below / 8, below % 8 * 125, periods, period_frames / (RATE / 1000));
+		say("sound: WHAT DARWIN PLAYS GOES TO THE SPEAKERS%s from here on, %u.%03u dB under Android's level (%u x %u ms DSP queue), "
+		    "until the run ends\n", ear_active ? " (STEREO: FL WCD9375 earpiece + FR TAS2562 bottom)" : "",
+		    below / 8, below % 8 * 125, periods, period_frames / (RATE / 1000));
 		say("sound: through the guard (board/guard.c): %u.%03u dB of gain first (sound_gain), then high-pass at 200 Hz; peaks "
 		    "3 dB, the 0.2 s/3 s/60 s power 6/9/12 dB under full scale at Android's level\n", gain / 8, gain % 8 * 125);
 		if (guard_as < below) {
@@ -1594,6 +1830,13 @@ sound_thread(__unused void *parameter, __unused wait_result_t result)
 	/* (the amplifiers are faded in before the tone begins: they fade in on silence, and the tone starts at that level) */
 	if (level >= 3 && !darwin_speaker_volume(below, 50)) {
 		goto out;
+	}
+	if (level >= 3 && ear_active) {
+		if (!miatoll_earpiece_start() || !miatoll_earpiece_volume(below, 50)) {
+			miatoll_earpiece_stop();
+			ear_active = false;
+			miatoll_speaker_set_stereo(false);
+		}
 	}
 	if (level >= 3) {
 		say("sound: THE TONE PLAYS NOW for %u s: 1 kHz at -20 dBFS, both speakers, %u.%03u dB under Android's level\n",
@@ -1640,6 +1883,7 @@ darwin_sound_dsp_up(void)
 	if (level > 4) {
 		level = 4;
 	}
+	below = miatoll ? MIATOLL_DEFAULT_BELOW : 240;
 	PE_parse_boot_argn("sound_secs", &seconds, sizeof(seconds));
 	PE_parse_boot_argn("sound_below", &below, sizeof(below));
 	if (below > DARWIN_AUDIO_BELOW_MOST) {
@@ -1687,4 +1931,7 @@ void
 darwin_sound_quiesce(void)
 {
 	darwin_speaker_quiesce();
+	if (miatoll) {
+		miatoll_earpiece_quiesce();
+	}
 }

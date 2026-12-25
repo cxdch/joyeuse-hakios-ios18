@@ -387,6 +387,7 @@ reg_write_on(struct bus *b, uint8_t reg, uint8_t value)
 
 static uint32_t volume_now = VOLUME_FLOOR;      /* eighths of a dB under 0 dB, as the chip has it */
 static uint8_t page_now;                        /* the page the last write to TAS_PAGE chose */
+static bool stereo_mode;                        /* true: FR right channel (paired with WCD9375 earpiece); false: (L+R)/2 downmix */
 
 #define RECOVERIES_MOST         20              /* a run: a chip reset and set up again */
 static uint32_t recoveries;
@@ -540,7 +541,7 @@ miatoll_speaker_prepare(__unused const uint8_t *acf, __unused uint64_t size)
 	if (!put(TAS_PAGE, 0) || !put(TAS_PWR_CTRL, PWR_SENSE_OFF | PWR_SHUTDOWN) ||
 	    !put_bits(TAS_TDM_CFG0, 0x0e, 4u << 1) ||                   /* 44.1/48 kHz */
 	    !put_bits(TAS_TDM_CFG1, 0x3f, 1u << 1) ||                   /* I2S: the data a bit clock after the word select, rising edge */
-	    !put_bits(TAS_TDM_CFG2, 0x3f, 1u << 4 | 3u << 2 | 2u) ||    /* the left channel; 32-bit words in 32-bit slots */
+	    !put_bits(TAS_TDM_CFG2, 0x3f, (stereo_mode ? 2u : 3u) << 4 | 3u << 2 | 2u) || /* FR right (stereo) or (L+R)/2 downmix (mono); 32-bit words/slots */
 	    !put(TAS_TDM_CFG3, 0x10) ||                                 /* left in slot 0, right in slot 1 */
 	    !volume_set(VOLUME_FLOOR)) {
 		return false;
@@ -549,10 +550,25 @@ miatoll_speaker_prepare(__unused const uint8_t *acf, __unused uint64_t size)
 		uint8_t gain = 0;
 
 		(void)get(TAS_PB_CFG1, &gain);
-		say("speaker: configured: I2S, 48 kHz, 32 bits, the left channel; shut down at -110 dB (the amplifier's gain %u.%u dB)\n",
+		say("speaker: configured: I2S, 48 kHz, 32 bits, %s; shut down at -110 dB (the amplifier's gain %u.%u dB)\n",
+		    stereo_mode ? "the right channel (stereo)" : "stereo downmix (L+R)/2",
 		    (85 + 5 * ((gain >> 1) & 0x1f)) / 10, (85 + 5 * ((gain >> 1) & 0x1f)) % 10);
 	}
 	return true;
+}
+
+/* Switch RX channel selection between right channel (paired with earpiece) and (L+R)/2 mono downmix. */
+void
+miatoll_speaker_set_stereo(bool stereo)
+{
+	stereo_mode = stereo;
+	if (found && !broken && bus != NULL) {
+		if (page_now != 0 && !put(TAS_PAGE, 0)) {
+			return;
+		}
+		(void)put_bits(TAS_TDM_CFG2, 0x30, (uint8_t)((stereo ? 2u : 3u) << 4));
+		say("speaker: TAS2562 channel mode -> %s\n", stereo ? "right (stereo)" : "downmix (L+R)/2 (mono)");
+	}
 }
 
 /*

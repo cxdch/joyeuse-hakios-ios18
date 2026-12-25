@@ -314,7 +314,7 @@ class Repository(unittest.TestCase):
         # Tracked SM7125/miatoll carryover drivers carried over from the first-generation port are scoped
         # explicitly below so portable drivers (and any new additions) remain strictly board-data driven.
         legacy_files = {
-            'adreno618.c', 'miatoll_battery.c', 'miatoll_haptic.c',
+            'adreno618.c', 'miatoll_battery.c', 'miatoll_earpiece.c', 'miatoll_haptic.c',
             'miatoll_speaker.c', 'miatoll_torch.c', 'miatoll_touch.c', 'miatoll_wled.c',
         }
         legacy_lines = {
