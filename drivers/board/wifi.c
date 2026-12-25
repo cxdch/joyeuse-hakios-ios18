@@ -4392,6 +4392,14 @@ miatoll_clock_on(void)
 	return true;
 }
 
+/* (miatoll: exported so board/bt_wcn6750.c lets the modem cold-boot the shared WCN3990 before BT touches its rails) */
+bool darwin_wifi_miatoll_ready(void);
+bool
+darwin_wifi_miatoll_ready(void)
+{
+	return miatoll_up_us != 0;
+}
+
 /* For the end of a run, whatever it was (osfmk/arm64/loader_return.c): the radio's supplies, its clock, when it was up */
 void darwin_wifi_note(char *buffer, size_t size);
 extern uint32_t darwin_mpss_smp2p_bits(const char *name) __attribute__((weak));        /* (shared memory only: no lock) */

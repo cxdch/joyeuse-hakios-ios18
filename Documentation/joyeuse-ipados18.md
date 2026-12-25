@@ -34,7 +34,8 @@ All rows below have been verified directly on real `joyeuse` hardware:
 | **Metal GPU (Arcturus Engine)** | `a618=8 a618_level=6 metal=1 gl=0` | `Adreno 618 (Arcturus Engine 2.0, chip 0x6010800)` built with `A618=1` and Mesa 25.0.7 AIR→NIR→ir3 compiler, running up to factory **750 MHz** (speed bin `0x9f` @ VLVL 384; `610 MHz` on bin `0x82`, `504 MHz` on bin `0x6b`) with `TABLES = 1028u` covering the full 2 GiB GPU IOVA window (`drivers/board/adreno618.c`). Native iOS 17 HEIC wallpapers, frosted-glass blur, shader cache warmup (`312` stages persisted in `var_store`), **0 hangs, 0 SMMU faults**. |
 | **OpenGL ES 3.2 (fallback)** | `a618=8` (without `metal=1`) | Plain `arm64` `libOSMesa.8.dylib` + `libdarwin-gl.dylib` (Mesa 25.0.7 FD618) with `22H390` `QuartzCore` profile in `userland/userland/src/ca18_hook.c` (`106/106` CA functions resolved). |
 | **UFS Storage & `var_store`** | `ufs=2 root_apfs=ufs_darwin ufs_write=1 var_store=1` | Boots 5.6 GiB `--metal` APFS system image (`1,466,930` × 4K blocks, 189,803 files) from `/dev/block/sda19` (`darwin`, 24 GiB carved from end of `userdata`) via 4 MB `flashboot.apfs` (~1 s USB upload). Read/write verified (`260 MB`, 63 writes, 0 refused). |
-| **Wi-Fi (`WCN3990`)** | `modem=1 modem_after=45 wifi=1 if_attach_nx=3` | `ath10k.o` linked into XNU (`KCONFIG_FRAGMENTS="darwin ios18"`), modem + QRTR WLFW + `en0` `UP RUNNING` + `wifid`/`apple80211` scanning cleanly with 0 SMMU faults. |
+| **Wi-Fi (`WCN3990`)** | `modem=1 modem_after=15 wifi=1 if_attach_nx=3` | `ath10k.o` linked into XNU (`KCONFIG_FRAGMENTS="darwin ios18"`), modem + QRTR WLFW + `en0` `UP RUNNING` + `wifid`/`apple80211` scanning cleanly across 2.4/5 GHz with 0 SMMU faults. |
+| **Bluetooth (`WCN3991`)** | `bt=2` (optional `bt_after=N`) | WCN3991 (`ROM 0x302`, `SoC 0x40014320`) on QUP0 SE3 (`0x0088c000`, 3.2 Mbit/s, `crbtfw32.tlv` + `crnv32.bin`, `ldoc10 = 3.3 V`, `SW_CTRL` GPIO 73) running alongside Wi-Fi; early `"bluetooth"` IORegistry publish + `BlueTool` wait avoids early `bluetoothd` exits. Verified in Settings & Control Center: live Classic/LE discovery, pairing, and connection (HUAWEI FreeBuds 5i) with 0 packet drops. |
 | **Touch (`FT8756`)** | `ft8756=1` | FocalTech FT8756 (`1080x2400`) firmware loaded and registered in `backboardd` (use `nt36675=1` for Tianma panels). |
 | **Backlight (`PM6150L WLED`)** | `backlight=2` | Live brightness slider hooked into `SpringBoard` and `backboardd`. |
 | **Audio (`ADSP` + `TAS2562`)** | `adsp=1 adsp_after=15 sound=4` | ADSP linked (11 services, audio services up), TAS2562 I2S 48 kHz 32-bit speaker path active, `DarwinAudio.driver` loaded. |
@@ -60,6 +61,10 @@ All rows below have been verified directly on real `joyeuse` hardware:
   - `extendedPixels[4]` follows Apple's `IOSurfaceClientGetExtendedPixelsOfPlane` field order `[right, bottom, left, top]` and accounts for extended padding in default plane `bytesPerRow`/`size`, fixing `videocodecd` `OOB destination` failures on non-512-aligned HEIC wallpaper tiles (`154x120`, `500x500`, `920x504`).
   - `methodSetBulkAttachments` / `trapRemoveBulkAttachments` / `kSurfaceMethodSetYCbCrMatrix` detect the client's bulk-attachment layout from `SetBulkAttachments` size, supporting iOS 18 (`0x90`-byte request, `0x74` bytes at `shared + 0x30`, `YCbCrMatrix` at `shared + 0x6a`) alongside iOS 26/27 (`0xa0` bytes at `shared + 0x34`) and iOS 16.5 (`0x88` bytes at `shared + 0x30`).
   - `MiniIOSurfaceCreateSimple()` requests `"PurpleGfxMem"` so `IOMobileFramebuffer::defaultSurface()` (`surface 2`) also receives a contiguous `lowdma` scanout slot, bringing hardware QSEED3LITE zero-copy scanout from 50% to 100% of frames.
+- **WCN3991 Bluetooth alongside Wi-Fi (`drivers/board/bt_wcn6750.c`, `drivers/board/wifi.c`, `darwin/userland/inject_bluetool.c`):**
+  - On `miatoll`, WCN3990/WCN3991 shares `ldoc1`, `ldoc2`, `ldoc10` (`3300 mV`), and `rfclka2` with the modem/Wi-Fi subsystem. `bt_thread()` automatically waits for `darwin_wifi_miatoll_ready()` (+1 s; override via `bt_after=N`) so the modem cold-boots WCN3990 cleanly first without breaking Wi-Fi RF scans, while publishing the `"bluetooth"` IORegistry service up front (`board_bt_publish()`) so `bluetoothd` never exits `"No bluetooth on this device"` during early boot and instead waits cleanly in `BlueTool` (`kern.darwin.bt_state == 1`, up to 90 s).
+  - `power_pulse()` performs Linux `msm_geni_serial.c` two-step `SE_UART_MANUAL_RFR`, waits for wire drain, and re-enables flow control + `uart_restart_rx()` (`RFR = 0`) *before* the 100 ms controller boot wait so the WCN3991 ROM can answer `EDL_PATCH_GETVER` (`ROM 0x302`, `SoC 0x40014320`).
+  - `firmware()` passes `BT_QCA_NVM_SPEED_THIRD` only for WCN3990 (`digits < 0x30`, `crnv21.bin`) and uses byte offset 1 for WCN3991 (`crnv32.bin`), matching Linux `btqca.c`.
 - **`var_store` write offset (`write-first = <2097152>`):**
   - `init/var_store.c` writes `/private/var` starting at `STORE_AT = 8589934592` (8 GiB = 4K block `2097152`), safely past the ~5.7 GiB system image (`0..1,484,482`).
   - Setting `write-first = <2097152>` in your external `DARWIN_DEVICES` `board.dts` permits `var_store=1` writes while keeping the system volume strictly read-only. Passing `var_save_ms=60000` gives `/darwin/bin/var_store watch` enough time on graceful `./bench stop` to save the initial ~260 MB snapshot (default `20000` ms is too tight).
@@ -90,7 +95,7 @@ Keep all Apple IPSW extractions, Qualcomm firmware dumps, partition backups, and
 ### 1. Unpack IPSW & Stage Firmware
 
 - Unpack `iPad_10.2_18.7.12_22H390_Restore.ipsw` into `$IOS` (`rootfs/`, `cryptex/{os,app}/`, `dyld/dyld_shared_cache_arm64*`, `var.skel`, `DeviceTree.bin`) via `darwin/tools/unpack.sh`.
-- Place your phone's extracted GPU, touch, haptic, and ADSP blobs (`a615_zap.*`, `a618_gmu.bin`, `a630_sqe.fw`, `ft8756.bin`, `nt36675.bin`, `aw8624_haptic.bin`, `adsp.*`) into gitignored `firmware/miatoll/fw/`.
+- Place your phone's extracted GPU, touch, haptic, Bluetooth (`crbtfw32.tlv`, `crnv32.bin`), and ADSP blobs (`a615_zap.*`, `a618_gmu.bin`, `a630_sqe.fw`, `ft8756.bin`, `nt36675.bin`, `aw8624_haptic.bin`, `adsp.*`) into gitignored `firmware/miatoll/fw/`.
 - Keep your phone's `/vendor/firmware_mnt/image` dump (containing `modem.mdt`, `modem.b*`, `wlanmdsp.mbn`, `bdwlan.*`, `modem_pr/`) outside the repo as `$MODEM_FW`.
 - Place your built Mu-Silicium 3.6 `SILICIUM_UEFI.fd`, `BootShim.bin`, and `device-tree.dtb` (compiled with genuine LLVM 18.1.8) into gitignored `firmware/miatoll/uefi/`.
 
@@ -171,7 +176,7 @@ export BENCH_HOME=fastboot
 # Add BENCH_IDENTITY=/path/to/n841ap-arm64.idnt and poster_collections=1 when booting the optional iPhone11,8 UI layout image.
 BENCH_SECS=0 BENCH_CMDLINE="ufs=2 root_apfs=ufs_darwin ufs_write=1 var_store=1 var_save_ms=60000 \
   a618=8 a618_level=6 metal=1 gl=0 ft8756=1 backlight=2 qg=1 charge=1 aw8624=5 torch=3 \
-  adsp=1 adsp_after=15 sound=4 modem=1 modem_after=45 wifi=1 if_attach_nx=3 \
+  adsp=1 adsp_after=15 sound=4 modem=1 modem_after=15 wifi=1 if_attach_nx=3 bt=2 \
   launchd_unsecure_cache=1 island=0 ipc_opted_out=1 cpus=8 bootcpu=7 cpufreq=1 buttons=1" \
   ./bench run
 ```
@@ -181,7 +186,7 @@ For a timed debug run that returns cleanly to `xnuloader` and saves the kernel l
 ```bash
 BENCH_SECS=180 BENCH_CMDLINE="ufs=2 root_apfs=ufs_darwin ufs_write=1 var_store=1 var_save_ms=60000 \
   a618=8 a618_level=6 metal=1 gl=0 ft8756=1 backlight=2 qg=1 charge=1 aw8624=5 torch=3 \
-  adsp=1 adsp_after=15 sound=4 modem=1 modem_after=45 wifi=1 if_attach_nx=3 \
+  adsp=1 adsp_after=15 sound=4 modem=1 modem_after=15 wifi=1 if_attach_nx=3 bt=2 \
   launchd_unsecure_cache=1 island=0 ipc_opted_out=1 cpus=8 bootcpu=7 cpufreq=1 buttons=1" \
   ./bench run
 

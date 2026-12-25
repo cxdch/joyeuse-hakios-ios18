@@ -90,12 +90,12 @@ booted(const char *script)
 {
 	int state = bt_state();
 
-	for (unsigned waited = 0; state == 1 && waited < 600; waited++) {
+	for (unsigned waited = 0; state == 1 && waited < 900; waited++) {
 		usleep(100000);
 		state = bt_state();
 	}
 	say("darwin: BlueTool: \"%s\": the kernel's controller is %s (kern.darwin.bt_state %d)\n", script,
-	    state == 2 ? "Darwin's: done" : state == 1 ? "still coming up after a minute" : state == 3 ? "identified only (bt=1)" :
+	    state == 2 ? "Darwin's: done" : state == 1 ? "still coming up after 90 s" : state == 3 ? "identified only (bt=1)" :
 	    state == -1 ? "powered down after a failed bring-up" : "not there", state);
 	return state == 2 ? 0 : 1;
 }
