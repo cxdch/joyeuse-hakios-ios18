@@ -1293,7 +1293,7 @@ mount_writable(void)
 		 * application from there, and from /private/var not at all -- everything a package put in
 		 * /var/jb/Applications was "Unable to register", with nothing on the files even looked at.
 		 */
-		if (strcmp(jb, "/private/preboot/jb") == 0 && stat("/private/preboot/jb-rw", &st) == 0) {
+		if (stat("/private/preboot/jb-rw", &st) == 0) {
 			char was[64];
 			ssize_t wl;
 

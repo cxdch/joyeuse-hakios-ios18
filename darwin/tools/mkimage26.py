@@ -635,6 +635,20 @@ def package_prefix():
     for app in sorted(glob.glob(os.path.join(dst, 'Applications', '*.app'))):
         shutil.copytree(app, os.path.join(WORK, 'Applications', os.path.basename(app)), symlinks=True)
         apps.append(os.path.basename(app))
+    installer = os.environ.get('INSTALLER_APP') or os.path.join(OBJ, 'DarwinInstaller.app')
+    if os.path.isdir(installer):
+        inst_dst = os.path.join(WORK, 'Applications', 'DarwinInstaller.app')
+        if os.path.lexists(inst_dst):
+            shutil.rmtree(inst_dst)
+        shutil.copytree(installer, inst_dst, symlinks=True)
+        helper = os.path.join(inst_dst, 'installhelper')
+        if os.path.isfile(helper):
+            os.chmod(helper, 0o4755)
+        apps.append('DarwinInstaller.app')
+        cli = os.path.join(dst, 'usr/bin/ipa-install')
+        if not os.path.lexists(cli):
+            os.makedirs(os.path.dirname(cli), exist_ok=True)
+            os.symlink('/Applications/DarwinInstaller.app/installhelper', cli)
     os.makedirs(os.path.join(WORK, 'bin'), exist_ok=True)
     for name in SILEO_BIN:
         link = os.path.join(WORK, 'bin', name)

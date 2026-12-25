@@ -131,3 +131,23 @@ for f in "$O"/*.dylib "$O/DarwinAudio"; do
 	"$LDID" -S "$f"
 	echo "  $(basename "$f"): $(file -b "$f" | cut -c1-60)"
 done
+# On-device .ipa / .tipa installer (components/tweaks/installer/): native UIKit app + setuid-root helper
+INST_SRC=$RN/../components/tweaks/installer
+INST_APP=$O/DarwinInstaller.app
+if [ -f "$INST_SRC/DarwinInstaller.m" ] && [ -f "$INST_SRC/installhelper.m" ]; then
+	rm -rf "$INST_APP"
+	mkdir -p "$INST_APP"
+	cp "$INST_SRC/Info.plist" "$INST_APP/Info.plist"
+	python3 "$INST_SRC/mkicon.py" "$INST_APP"
+	$DYN -fobjc-arc -framework UIKit -framework Foundation -framework CoreGraphics -framework CoreServices -lobjc \
+		-o "$INST_APP/DarwinInstaller" "$INST_SRC/DarwinInstaller.m"
+	$DYN -fobjc-arc -framework Foundation -framework CoreServices -lobjc \
+		-o "$INST_APP/installhelper" "$INST_SRC/installhelper.m"
+	pac_strip "$INST_APP/DarwinInstaller"
+	pac_strip "$INST_APP/installhelper"
+	"$LDID" -Cadhoc -S"$INST_SRC/DarwinInstaller.entitlements" "$INST_APP/DarwinInstaller"
+	"$LDID" -Cadhoc -S"$INST_SRC/installhelper.entitlements" "$INST_APP/installhelper"
+	chmod 755 "$INST_APP/DarwinInstaller"
+	chmod 4755 "$INST_APP/installhelper"
+	echo "  DarwinInstaller.app: $(file -b "$INST_APP/DarwinInstaller" | cut -c1-60)"
+fi

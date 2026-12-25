@@ -686,7 +686,7 @@ ls -la "$IOS/root26-darwin.apfs"
 # flash_root), and it stays under that one's /private/preboot.
 F=$IOS/flashboot-tree
 rm -rf "$F"
-mkdir -p "$F/sbin" "$F/darwin" "$F/dev" "$F/flash"
+mkdir -p "$F/sbin" "$F/darwin" "$F/dev" "$F/flash" "$F/jb-rw"
 cp "$OBJ/stage0" "$F/sbin/launchd"
 python3 "$IOS_REPO/tools/apfs/mkapfs.py" -o "$IOS/flashboot.apfs" Boot="$F" | tail -1
 # (said again last: the warning above scrolls by in the middle of the build, and an image without the GPU's firmware

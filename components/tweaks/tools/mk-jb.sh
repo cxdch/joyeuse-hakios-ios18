@@ -56,6 +56,19 @@ tar -C "$OUT/root" -xf "$TMP"/data.tar.* 2>/dev/null ||
 # Unpacking the archive as an ordinary user drops that bit, and without it Sileo can read the
 # repositories and queue packages but install nothing. In the image the file belongs to root, so the
 # bit means what it says there.
+# Re-sign Sileo and its setuid helper with CS_ADHOC (keeping their entitlements) so HackiOS's AMFI
+# stand-in grants CS_PLATFORM_BINARY on iOS 18/26/27, then restore setuid 4755 on giveMeRoot.
+LDID=${LDID:-$(command -v ldid || echo "${THEOS:-$HOME/theos}/toolchain/linux/iphone/bin/ldid")}
+resign_adhoc() {
+	[ -x "$LDID" ] && [ -f "$1" ] || return 0
+	local ent
+	ent=$(mktemp)
+	"$LDID" -e "$1" > "$ent" 2>/dev/null || : > "$ent"
+	if [ -s "$ent" ]; then "$LDID" -Cadhoc -S"$ent" "$1"; else "$LDID" -Cadhoc -S "$1"; fi
+	rm -f "$ent"
+}
+resign_adhoc "$OUT/root/var/jb/Applications/Sileo.app/Sileo"
+resign_adhoc "$OUT/root/var/jb/Applications/Sileo.app/giveMeRoot"
 chmod 4755 "$OUT/root/var/jb/Applications/Sileo.app/giveMeRoot"
 
 # dpkg is to know that Sileo is installed, or Sileo itself will offer to install it again
@@ -84,6 +97,8 @@ EKTMP=$(mktemp -d); trap 'rm -rf "$TMP" "$EKTMP"' EXIT
 mkdir -p "$EKTMP/data" && { tar -C "$EKTMP/data" -xf "$EKTMP"/data.tar.* 2>/dev/null ||
 	zstd -dc "$EKTMP"/data.tar.zst | tar -C "$EKTMP/data" -xf -; }
 cp -a "$EKTMP/data/var/jb/." "$OUT/root/var/jb/"
+resign_adhoc "$OUT/root/var/jb/usr/lib/libellekit.dylib"
+resign_adhoc "$OUT/root/var/jb/usr/lib/TweakLoader.dylib"
 mkdir -p "$OUT/root/var/jb/usr/lib/TweakInject"
 # the old tweak directory, a symlink to the new one, as ElleKit's own preinst makes it
 mkdir -p "$OUT/root/var/jb/Library/MobileSubstrate"
@@ -108,7 +123,7 @@ ln -s /var/jb/usr/lib/TweakInject "$OUT/root/var/jb/Library/MobileSubstrate/Dyna
 # port can be worked on. Nothing starts it -- a scenario does (userland/userland/rc.jobs.ssh) -- and the
 # key that lets anyone in is not in the repository. dropbear would have been smaller, but its
 # package here depends on libtomcrypt1 and libtommath1, which are in no suite of this repository.
-PREINSTALL=${PREINSTALL-"debianutils launchctl preferenceloader openssh-server openssh-client openssh-sftp-server libssl3 libmd0"}
+PREINSTALL=${PREINSTALL-"debianutils launchctl preferenceloader openssh-server openssh-client openssh-sftp-server libssl3 libmd0 ldid libplist3 unzip"}
 if [ -n "$PREINSTALL" ]; then
 	get "$MIRROR/dists/iphoneos-arm64-rootless/$SUITE/main/binary-iphoneos-arm64/Packages" Packages
 	MIRROR="$MIRROR" python3 "$ROOT/tools/jb-preinstall.py" "$OUT/root" "$OUT/debs/Packages" "$OUT/debs" $PREINSTALL
@@ -230,6 +245,8 @@ for package in debianutils apt dash bash zsh vi; do
 	[ -x "/var/jb/Library/dpkg/info/$package.postinst" ] &&
 		"/var/jb/Library/dpkg/info/$package.postinst" configure 99999 >/dev/null 2>&1
 done
+# Re-register any user .ipa/.tipa apps persisted in /var/containers/Bundle/Application (e.g. after a system image upgrade)
+[ -x /Applications/DarwinInstaller.app/installhelper ] && /Applications/DarwinInstaller.app/installhelper restore &
 exit 0
 PREP
 chmod 755 "$OUT/root/var/jb/prep.sh"
