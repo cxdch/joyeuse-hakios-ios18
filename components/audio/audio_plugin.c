@@ -275,6 +275,7 @@ static Float64 ticks_per_frame;
 static UInt64 written, refused;         /* frames since the speaker's I/O started */
 static Boolean inactive[OBJECT_LAST + 1];       /* streams the HAL has switched off */
 static Float32 volume = 1.0f;           /* the speaker's volume control, 0 to 1 (Darwin sets it once it routes there) */
+static UInt32 speaker_latency, actuator_latency;        /* frames at DARWIN_AUDIO_RATE (DARWIN_AUDIO_GET_LATENCY) */
 
 static void
 say(const char *format, ...)
@@ -378,6 +379,50 @@ release(__unused void *driver)
 	return 1;
 }
 
+/*
+ * Ask the kernel for the speaker's and actuator's pipeline latencies (DARWIN_AUDIO_GET_LATENCY),
+ * and tell the HAL if either changed since it last heard. Must NOT be called with `lock` held
+ * (ioctl + PropertiesChanged); never called on the real-time I/O thread.
+ */
+static void
+refresh_latency(bool notify)
+{
+	struct darwin_audio_latency lat = { 0, 0 };
+	UInt32 old_speaker, old_actuator;
+
+	if (sink < 0 || ioctl(sink, DARWIN_AUDIO_GET_LATENCY, &lat) < 0) {
+		return;
+	}
+	pthread_mutex_lock(&lock);
+	old_speaker = speaker_latency;
+	old_actuator = actuator_latency;
+	speaker_latency = lat.speaker;
+	actuator_latency = lat.actuator;
+	pthread_mutex_unlock(&lock);
+	if (lat.speaker != old_speaker) {
+		say("darwin: audio: speaker latency is %u frames (%u ms)\n", (unsigned)lat.speaker,
+		    (unsigned)(lat.speaker * 1000 / DARWIN_AUDIO_RATE));
+		if (notify && host != NULL) {
+			AudioObjectPropertyAddress changed[2] = {
+				{ kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput, 0 },
+				{ kAudioDevicePropertyLatency, kAudioObjectPropertyScopeGlobal, 0 },
+			};
+			host->PropertiesChanged(host, OBJECT_SPEAKER, 2, changed);
+		}
+	}
+	if (lat.actuator != old_actuator) {
+		say("darwin: audio: actuator latency is %u frames (%u ms)\n", (unsigned)lat.actuator,
+		    (unsigned)(lat.actuator * 1000 / DARWIN_AUDIO_RATE));
+		if (notify && host != NULL) {
+			AudioObjectPropertyAddress changed[2] = {
+				{ kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput, 0 },
+				{ kAudioDevicePropertyLatency, kAudioObjectPropertyScopeGlobal, 0 },
+			};
+			host->PropertiesChanged(host, OBJECT_ACTUATOR, 2, changed);
+		}
+	}
+}
+
 static OSStatus
 initialize(__unused AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef the_host)
 {
@@ -388,6 +433,7 @@ initialize(__unused AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef 
 	ticks_per_frame = 1e9 * timebase.denom / timebase.numer / DARWIN_AUDIO_RATE;
 	sink = open(DARWIN_AUDIO_DEVICE, O_WRONLY);
 	say("darwin: audio: the speaker is with the HAL (%s: %s)\n", DARWIN_AUDIO_DEVICE, sink < 0 ? strerror(errno) : "open");
+	refresh_latency(false);
 	return 0;
 }
 
@@ -590,8 +636,16 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 		case kAudioDevicePropertyRelatedDevices:
 			WORD(d->object);
 			break;
-		case kAudioDevicePropertyClockDomain:
 		case kAudioDevicePropertyLatency:
+			if (d->object == OBJECT_SPEAKER && scope != kAudioObjectPropertyScopeInput) {
+				WORD(speaker_latency);
+			} else if (d->object == OBJECT_ACTUATOR && scope != kAudioObjectPropertyScopeInput) {
+				WORD(actuator_latency);
+			} else {
+				WORD(0);
+			}
+			break;
+		case kAudioDevicePropertyClockDomain:
 		case kAudioDevicePropertySafetyOffset:
 		case kAudioDevicePropertyIsHidden:
 			WORD(0);
@@ -829,6 +883,9 @@ get_property_data(AudioServerPlugInDriverRef driver, AudioObjectID object, pid_t
 		*size = sizeof(Float32);
 		return 0;
 	}
+	if (address->mSelector == kAudioDevicePropertyLatency && (object == OBJECT_SPEAKER || object == OBJECT_ACTUATOR)) {
+		refresh_latency(false);
+	}
 	pthread_mutex_lock(&lock);
 	v = property(object, address, qualifier_size, qualifier);
 	pthread_mutex_unlock(&lock);
@@ -883,6 +940,7 @@ set_property_data(AudioServerPlugInDriverRef driver, AudioObjectID object, pid_t
 		if (host != NULL) {
 			host->PropertiesChanged(host, OBJECT_SPEAKER_VOLUME, 2, changed);
 		}
+		refresh_latency(true);
 		return 0;
 	}
 	if (object == OBJECT_CODEC_SOURCE) {
@@ -1052,6 +1110,9 @@ start_io(__unused AudioServerPlugInDriverRef driver, AudioObjectID object, __unu
 		}
 	}
 	pthread_mutex_unlock(&io_lock);
+	if (first && (d->object == OBJECT_SPEAKER || d->object == OBJECT_ACTUATOR)) {
+		refresh_latency(true);
+	}
 	return 0;
 }
 

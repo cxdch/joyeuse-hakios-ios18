@@ -328,12 +328,32 @@ same_volume_said_once(void)
 	CHECK(fake_dev_ioctl(NODE, DARWIN_AUDIO_SET_VOLUME, &v) == 0 && logged("muted; 12.500 dB"), "a change is said: %s", log_text);
 }
 
+/* the speakers' and actuator's pipeline latencies are kept and returned by DARWIN_AUDIO_GET_LATENCY */
+static void
+latency(void)
+{
+	struct darwin_audio_latency l = { 1, 1 };
+
+	darwin_audio_init();
+	CHECK(fake_dev_ioctl(NODE, DARWIN_AUDIO_GET_LATENCY, &l) == 0 && l.speaker == 0 && l.actuator == 0,
+	    "starts at zero: %u, %u", l.speaker, l.actuator);
+	darwin_audio_set_latency(2880);
+	darwin_audio_set_haptic_latency(768);
+	CHECK(fake_dev_ioctl(NODE, DARWIN_AUDIO_GET_LATENCY, &l) == 0 && l.speaker == 2880 && l.actuator == 768,
+	    "kept: %u, %u", l.speaker, l.actuator);
+	CHECK(logged("darwin-audio: speaker latency 2880 frames (60 ms)") &&
+	    logged("darwin-audio: actuator latency 768 frames (16 ms)"), "said: %s", log_text);
+	darwin_audio_set_latency(0);
+	CHECK(fake_dev_ioctl(NODE, DARWIN_AUDIO_GET_LATENCY, &l) == 0 && l.speaker == 0 && l.actuator == 768,
+	    "cleared on take-down: %u, %u", l.speaker, l.actuator);
+}
+
 int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "played_and_said", played_and_said }, { "sink_full", sink_full }, { "whole_frames", whole_frames },
-		{ "recording", recording }, { "many_small_writes", many_small_writes }, { "volume", volume }, { "same_volume_said_once", same_volume_said_once }, { "rate_said", rate_said }, { "silence_ends_at_8", silence_ends_at_8 },
+		{ "recording", recording }, { "many_small_writes", many_small_writes }, { "volume", volume }, { "same_volume_said_once", same_volume_said_once }, { "latency", latency }, { "rate_said", rate_said }, { "silence_ends_at_8", silence_ends_at_8 },
 		{ "rec_sound_zero", rec_sound_zero }, { "full_takes_no_more", full_takes_no_more },
 		{ "fed_recording", fed_recording }, { "mic_recording", mic_recording }, { "no_recording", no_recording },
 		{ "fed_and_mic_recording", fed_and_mic_recording },

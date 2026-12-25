@@ -39,6 +39,19 @@ struct darwin_audio_volume {
 _Static_assert(sizeof(struct darwin_audio_volume) == 8, "the volume is 8 bytes (the ioctl's number carries the size)");
 #define DARWIN_AUDIO_SET_VOLUME _IOW('r', 1, struct darwin_audio_volume)
 
+/*
+ * ioctl(DARWIN_AUDIO_GET_LATENCY): the speakers' and haptic actuator's pipeline latencies in
+ * frames at DARWIN_AUDIO_RATE (0 when no driver with a known queue is attached). Reported by
+ * the HAL plug-in (kAudioDevicePropertyLatency) so CoreAudio/AudioToolbox align synchronized
+ * haptics with audio output.
+ */
+struct darwin_audio_latency {
+	uint32_t speaker;
+	uint32_t actuator;
+};
+_Static_assert(sizeof(struct darwin_audio_latency) == 8, "the latency is 8 bytes (the ioctl's number carries the size)");
+#define DARWIN_AUDIO_GET_LATENCY _IOR('r', 2, struct darwin_audio_latency)
+
 #ifdef KERNEL
 #include <stdbool.h>
 
@@ -49,6 +62,8 @@ _Static_assert(sizeof(struct darwin_audio_volume) == 8, "the volume is 8 bytes (
 typedef uint32_t (*darwin_audio_sink_t)(const int16_t *frames, uint32_t count);
 
 void darwin_audio_set_sink(const char *name, darwin_audio_sink_t sink);
+void darwin_audio_set_latency(uint32_t frames);
+void darwin_audio_set_haptic_latency(uint32_t frames);
 /* The volume Darwin has set last (DARWIN_AUDIO_SET_VOLUME): false if it has set none; *generation counts the settings. */
 bool darwin_audio_volume(uint32_t *below, bool *muted, uint32_t *generation);
 void darwin_audio_init(void);

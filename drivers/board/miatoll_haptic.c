@@ -546,7 +546,8 @@ configure(void)
 		give_up("the chip does not answer after its soft reset");
 		return false;
 	}
-	return standby() && put_bits(AW_PWMDBG, 0x60, 0x40) && put(AW_SW_BRAKE, SW_BRAKE) && healthy("after the configuration");
+	return standby() && put_bits(AW_PWMDBG, 0x60, 0x40) && put(AW_SW_BRAKE, SW_BRAKE) && put(AW_WAVSEQ2, 0x00) &&
+	       healthy("after the configuration");
 }
 
 /*
@@ -618,8 +619,8 @@ load_waveforms(void)
 static bool
 start_waveform(unsigned waveform, bool forever, uint8_t gain)
 {
-	return put(AW_WAVSEQ1, (uint8_t)waveform) && put(AW_WAVSEQ2, 0x00) && put_bits(AW_WAVLOOP1, 0xf0, forever ? 0xf0 : 0x00) &&
-	       put_bits(AW_SYSCTRL, SYSCTRL_PLAY_MODE, 0) && put_bits(AW_SYSCTRL, SYSCTRL_STANDBY, 0) && healthy("before playing") &&
+	return put(AW_WAVSEQ1, (uint8_t)waveform) && put_bits(AW_WAVLOOP1, 0xf0, forever ? 0xf0 : 0x00) &&
+	       put_bits(AW_SYSCTRL, SYSCTRL_PLAY_MODE | SYSCTRL_STANDBY, 0) && healthy("before playing") &&
 	       put_bits(AW_SYSINTM, 0x20, 0) && put(AW_DATDBG, gain) && poke(AW_GO, 0x01);
 }
 
@@ -664,8 +665,10 @@ play_effect(unsigned effect)
 #define ACTIVE_US               30000           /* a write that was not silence counts for this long */
 #define SILENT_BELOW            256             /* of 32768: samples no larger are silence */
 #define TAP_US                  60000           /* longer than this, and it is a vibration, not a tap */
-#define SETTLE_US               8000            /* how long Darwin's waveform is listened to before a tap: its loudness */
+#define SETTLE_US               5000            /* how long Darwin's waveform is listened to before a tap: its loudness */
 #define FOLLOW_US               20000           /* how often a vibration's strength follows Darwin's */
+/* SETTLE_US (5 ms) + ~1 ms poll + ~7 ms start_waveform() I2C + ~18 ms open-loop LRA rise = ~31 ms */
+#define HAPTIC_LATENCY_FRAMES   (31 * DARWIN_AUDIO_RATE / 1000)
 
 #define TOLD_EVENTS             24              /* the first so many taps and vibrations are each said */
 
@@ -801,6 +804,7 @@ serve(void)
 		say("haptic: /dev/darwin-haptic cannot be made\n");
 		return;
 	}
+	darwin_audio_set_haptic_latency(HAPTIC_LATENCY_FRAMES);
 	say("haptic: THE MOTOR PLAYS WHAT IOS PLAYS ON ITS ACTUATOR (/dev/darwin-haptic) from here on, until the run ends\n");
 	while (!broken) {
 		uint64_t now = now_us();
@@ -900,8 +904,9 @@ serve(void)
 				break;
 			}
 		}
-		wait_ms(4);
+		wait_ms(active || state != IDLE ? 2 : 4);
 	}
+	darwin_audio_set_haptic_latency(0);
 	say("haptic: the motor is given up on (%u taps and %u vibrations played, %u cut at %u ms)\n", taps, loops, capped,
 	    HAPTIC_MAX_MS);
 }

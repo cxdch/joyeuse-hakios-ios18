@@ -263,6 +263,30 @@ audio_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 /* the speakers' volume, as Darwin sets it (sys/board/audio.h): kept for the sink's driver to look at */
 static uint32_t volume_below, volume_generation;
 static bool volume_muted;
+/* the speakers' and actuator's pipeline latencies in frames (DARWIN_AUDIO_GET_LATENCY) */
+static uint32_t latency_speaker, latency_actuator;
+
+void
+darwin_audio_set_latency(uint32_t frames)
+{
+	lck_mtx_lock(&audio_lock);
+	latency_speaker = frames;
+	lck_mtx_unlock(&audio_lock);
+	if (frames != 0) {
+		printf("darwin-audio: speaker latency %u frames (%u ms)\n", frames, frames * 1000 / DARWIN_AUDIO_RATE);
+	}
+}
+
+void
+darwin_audio_set_haptic_latency(uint32_t frames)
+{
+	lck_mtx_lock(&audio_lock);
+	latency_actuator = frames;
+	lck_mtx_unlock(&audio_lock);
+	if (frames != 0) {
+		printf("darwin-audio: actuator latency %u frames (%u ms)\n", frames, frames * 1000 / DARWIN_AUDIO_RATE);
+	}
+}
 
 static int
 audio_ioctl(__unused dev_t dev, u_long command, caddr_t data, __unused int flags, __unused struct proc *p)
@@ -270,6 +294,15 @@ audio_ioctl(__unused dev_t dev, u_long command, caddr_t data, __unused int flags
 	const struct darwin_audio_volume *volume = (const struct darwin_audio_volume *)data;
 	bool same;
 
+	if (command == DARWIN_AUDIO_GET_LATENCY) {
+		struct darwin_audio_latency *latency = (struct darwin_audio_latency *)data;
+
+		lck_mtx_lock(&audio_lock);
+		latency->speaker = latency_speaker;
+		latency->actuator = latency_actuator;
+		lck_mtx_unlock(&audio_lock);
+		return 0;
+	}
 	if (command != DARWIN_AUDIO_SET_VOLUME) {
 		return ENOTTY;
 	}

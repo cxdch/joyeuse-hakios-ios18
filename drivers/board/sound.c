@@ -102,6 +102,7 @@ static LCK_MTX_DECLARE(sound_lock, &sound_lock_group);  /* the path being set up
 
 static uint32_t level, seconds = 3, below = 240, pause_ms = 1000, gain = DARWIN_GUARD_MAX_GAIN;
 static uint32_t guard_as = UINT32_MAX;  /* boot-arg sound_guard_as=N: the guard reckons the amplifiers at most N under (a test) */
+static uint32_t latency_ms = UINT32_MAX;        /* boot-arg sound_latency_ms=MS: override reported speaker latency (UINT32_MAX: auto) */
 static char last_write[96] = "nothing written";
 
 /* ---- what is said: to the loader's log as well, as it happens ---------------------------------------- */
@@ -548,10 +549,16 @@ static struct block apps_smmu_context = { "apps smmu, the audio context", 0, 0x1
 
 #define PERIODS                 8
 #define PERIOD_FRAMES           960             /* 20 ms */
+#define MIATOLL_PERIODS         5
+#define MIATOLL_PERIOD_FRAMES   480             /* 10 ms: 50 ms queued at the DSP (TAS2562 wakes in ~20 ms) */
 #define PERIOD_BYTES            (PERIOD_FRAMES * 4)
 #define BUFFER_BYTES            (PERIODS * 4096)        /* a page each */
 #define MIC_BYTES               (16 * 4096)             /* the microphones' (board/mic.c), behind the periods */
 #define SHARED_BYTES            (BUFFER_BYTES + MIC_BYTES)
+
+/* Active period geometry: defaults match POCO/host tests (8 x 20 ms); miatoll uses 5 x 10 ms for low latency. */
+static uint32_t periods = PERIODS;
+static uint32_t period_frames = PERIOD_FRAMES;
 
 static struct {
 	bool found, on, passed;         /* passed: the boot chain lets the stream through untranslated */
@@ -981,22 +988,23 @@ static void
 period_fill(unsigned period, bool silent)
 {
 	int16_t *samples = (int16_t *)(buffer + 4096 * period);
+	uint32_t bytes = period_frames * 4;
 
-	for (unsigned frame = 0; frame < PERIOD_FRAMES; frame++) {
+	for (unsigned frame = 0; frame < period_frames; frame++) {
 		int16_t sample = silent ? 0 : tone[tone_at++ % 48];
 
 		samples[2 * frame] = sample;
 		samples[2 * frame + 1] = sample;
 	}
 	/* the DSP reads memory, not our caches */
-	darwin_cache_clean((uintptr_t)samples, (uintptr_t)samples + PERIOD_BYTES);
+	darwin_cache_clean((uintptr_t)samples, (uintptr_t)samples + bytes);
 }
 
 static bool
 period_write(unsigned period)
 {
 	uint32_t write[8] = { (uint32_t)(buffer_address + 4096 * period), (uint32_t)((buffer_address + 4096 * period) >> 32),
-		              map_handle, PERIOD_BYTES, period, 0, 0, 0 };
+		              map_handle, period_frames * 4, period, 0, 0, 0 };
 
 	return darwin_adsp_apr(APR_SVC_ASM, STREAM_PORT, WRITE_TOKEN | period, ASM_DATA_CMD_WRITE_V2, write, sizeof(write), 0, NULL);
 }
@@ -1014,11 +1022,11 @@ play(uint32_t ms, bool amplifiers)
 
 	returned = 0;
 	tone_at = 0;
-	for (unsigned p = 0; p < PERIODS; p++) {
+	for (unsigned p = 0; p < periods; p++) {
 		period_fill(p, false);
 	}
 	began = last_look = now_us();
-	for (unsigned p = 0; p < PERIODS; p++) {
+	for (unsigned p = 0; p < periods; p++) {
 		if (!period_write(p)) {
 			say("sound: the write of period %u could not be sent\n", p);
 			return false;
@@ -1031,7 +1039,7 @@ play(uint32_t ms, bool amplifiers)
 
 		if (back != 0) {
 			OSBitAndAtomic(~back, &returned);
-			for (unsigned p = 0; p < PERIODS; p++) {
+			for (unsigned p = 0; p < periods; p++) {
 				if (!(back & 1u << p) || tone_over) {
 					continue;
 				}
@@ -1070,12 +1078,12 @@ play(uint32_t ms, bool amplifiers)
 				tone_over = true;
 			}
 		}
-		sleep_ms(2);
+		sleep_ms(miatoll ? 1 : 2);
 	}
 	ended = now_us();
 	{
 		uint32_t done = written_done - done_before;
-		uint64_t frames = (uint64_t)done * PERIOD_FRAMES, us = ended - began;
+		uint64_t frames = (uint64_t)done * period_frames, us = ended - began;
 
 		say("sound: %u periods written, %u given back (%u with an error), %u underflows, in %llu ms: the DSP took %llu frames a "
 		    "second%s\n", sent, done, write_errors, underflows, us / 1000, us ? frames * 1000000 / us : 0,
@@ -1176,7 +1184,8 @@ static void
 period_fill_darwin(unsigned period)
 {
 	int16_t *samples = (int16_t *)(buffer + 4096 * period);
-	uint32_t tail = ring_tail, available = ring_head - tail, n = available < PERIOD_FRAMES ? available : PERIOD_FRAMES;
+	uint32_t bytes = period_frames * 4;
+	uint32_t tail = ring_tail, available = ring_head - tail, n = available < period_frames ? available : period_frames;
 	uint32_t kept = cut_off ? 0 : n;
 
 	OSMemoryBarrier();
@@ -1184,44 +1193,44 @@ period_fill_darwin(unsigned period)
 		samples[2 * i] = ring[2 * ((tail + i) % RING_FRAMES)];
 		samples[2 * i + 1] = ring[2 * ((tail + i) % RING_FRAMES) + 1];
 	}
-	bzero(samples + 2 * kept, (PERIOD_FRAMES - kept) * 4);
+	bzero(samples + 2 * kept, (period_frames - kept) * 4);
 	OSMemoryBarrier();
 	ring_tail = tail + n;
 	/* the guard, on every period, silence too: its filter and its averages go on (board/guard.c) */
-	darwin_guard_process(samples, PERIOD_FRAMES);
+	darwin_guard_process(samples, period_frames);
 	/*
 	 * (and looked at again after it: the amplifiers given up on while this period was in the guard, it may have gone
 	 * through as nothing that reaches the speakers -- DARWIN_GUARD_SILENT, no limit -- and is not sent)
 	 */
 	OSMemoryBarrier();
 	if (kept != 0 && cut_off) {
-		bzero(samples, PERIOD_BYTES);
+		bzero(samples, bytes);
 		kept = 0;
 	}
 	fed_frames += kept;
 	dropped_frames += n - kept;
-	silent_frames += PERIOD_FRAMES - kept;
+	silent_frames += period_frames - kept;
 	if (kept != 0 && darwin_audio_recording_fed()) {
 		darwin_audio_record_fed(samples, kept);
 	}
 	guard_periods++;
-	darwin_cache_clean((uintptr_t)samples, (uintptr_t)samples + PERIOD_BYTES);
+	darwin_cache_clean((uintptr_t)samples, (uintptr_t)samples + bytes);
 }
 
 static void
 feeder_thread(__unused void *parameter, __unused wait_result_t result)
 {
-	uint32_t sent = 0, failed = 0;
+	uint32_t sent = 0, failed = 0, five_seconds = 5 * RATE / period_frames;
 	/*
 	 * The periods whose write could not be sent (the link found no room at the DSP for five seconds, say): the DSP
 	 * never gives those back, so they are written again on the next pass, filled anew. Were they not, every period
-	 * that once failed would be gone for good -- and after eight, nothing would be queued at the DSP and nothing
+	 * that once failed would be gone for good -- and after all of them, nothing would be queued at the DSP and nothing
 	 * would ever come back to be written: silence until the run ends.
 	 */
 	uint32_t unsent = 0;
 
 	returned = 0;
-	for (unsigned p = 0; p < PERIODS; p++) {
+	for (unsigned p = 0; p < periods; p++) {
 		period_fill_darwin(p);
 		if (period_write(p)) {
 			sent++;
@@ -1239,7 +1248,7 @@ feeder_thread(__unused void *parameter, __unused wait_result_t result)
 			guard_periods = 0;
 		} else if (was_on && !guard_on) {
 			guard_say(" until the amplifiers stopped", false);
-		} else if (guard_on && guard_periods >= 250) {
+		} else if (guard_on && guard_periods >= five_seconds) {
 			guard_say(", 5 s", false);
 			guard_periods = 0;
 		}
@@ -1248,8 +1257,8 @@ feeder_thread(__unused void *parameter, __unused wait_result_t result)
 			OSBitAndAtomic(~back, &returned);
 		}
 		/* (filled anew also when it is one that could not be sent: not Darwin's sound of long ago, nor any once given up on) */
-		due = (back | unsent) & ((1u << PERIODS) - 1);
-		for (unsigned p = 0; p < PERIODS; p++) {
+		due = (back | unsent) & ((1u << periods) - 1);
+		for (unsigned p = 0; p < periods; p++) {
 			if (due & 1u << p) {
 				period_fill_darwin(p);
 				if (period_write(p)) {
@@ -1261,7 +1270,7 @@ feeder_thread(__unused void *parameter, __unused wait_result_t result)
 				}
 			}
 		}
-		sleep_ms(2);
+		sleep_ms(miatoll ? 1 : 2);
 	}
 	say("sound: the feeder stops: %u periods written (%u could not be sent), %u given back (%u with an error), %u underflows; "
 	    "from Darwin %llu frames came, %llu went to the DSP, %llu were dropped (the amplifiers given up on), %llu of silence "
@@ -1380,10 +1389,10 @@ watch(void)
 				last_look = now_us();
 				last_monitor = 0;
 				monitor_looks = 0;
-				/* (what is written now is heard after the periods already queued at the DSP: PERIODS x 20 ms) */
+				/* (what is written now is heard after the periods already queued at the DSP) */
 				say("sound: the amplifiers are up %llu ms after the first write that was not silence; that write reaches "
 				    "them %u ms after it was made, behind the periods queued at the DSP\n", (last_look - sounded) / 1000,
-				    PERIODS * PERIOD_FRAMES / 48);
+				    periods * period_frames / 48);
 			}
 		} else if (on && now - sounded > QUIET_BEFORE_OFF_US) {
 			say_when("three seconds of silence: the amplifiers are stopped");
@@ -1421,7 +1430,7 @@ watch(void)
 				}
 			}
 		}
-		sleep_ms(5);
+		sleep_ms(miatoll ? 2 : 5);
 	}
 	guard_off(true);
 	say("sound: the watcher stops; the amplifiers were started %u times, Darwin set the volume %u times%s\n", starts, changes,
@@ -1439,6 +1448,7 @@ take_down(void)
 	stopping = true;
 	if (level >= 4) {
 		darwin_audio_set_sink("nothing", NULL);
+		darwin_audio_set_latency(0);
 	}
 	/*
 	 * The feeder and the watcher stop on `stopping'. One started while this waited for sound_lock (the setup holds it, and
@@ -1456,6 +1466,7 @@ take_down(void)
 	}
 	if (level >= 4) {
 		darwin_audio_set_sink("nothing", NULL);
+		darwin_audio_set_latency(0);
 	}
 	if (running && !taken_down) {
 		taken_down = true;
@@ -1554,8 +1565,15 @@ sound_thread(__unused void *parameter, __unused wait_result_t result)
 		thread_deallocate(feeder);
 		watcher_runs = true;
 		darwin_audio_set_sink("the speakers (the audio DSP, board/sound.c)", darwin_sink);
-		say("sound: WHAT DARWIN PLAYS GOES TO THE SPEAKERS from here on, %u.%03u dB under Android's level, until the run ends\n",
-		    below / 8, below % 8 * 125);
+		{
+			/* (periods - 1) periods queued at ASM + ~0.5 period average ring wait */
+			uint32_t frames = latency_ms != UINT32_MAX ? latency_ms * (RATE / 1000) :
+			    (periods - 1) * period_frames + period_frames / 2;
+
+			darwin_audio_set_latency(frames);
+		}
+		say("sound: WHAT DARWIN PLAYS GOES TO THE SPEAKERS from here on, %u.%03u dB under Android's level (%u x %u ms DSP queue), "
+		    "until the run ends\n", below / 8, below % 8 * 125, periods, period_frames / (RATE / 1000));
 		say("sound: through the guard (board/guard.c): %u.%03u dB of gain first (sound_gain), then high-pass at 200 Hz; peaks "
 		    "3 dB, the 0.2 s/3 s/60 s power 6/9/12 dB under full scale at Android's level\n", gain / 8, gain % 8 * 125);
 		if (guard_as < below) {
@@ -1617,6 +1635,8 @@ darwin_sound_dsp_up(void)
 	}
 	tlmm.phys = miatoll ? MIATOLL_TLMM_NORTH : darwin_board()->pins.tlmm;
 	apps_smmu.phys = darwin_board()->smmu.apps;
+	periods = miatoll ? MIATOLL_PERIODS : PERIODS;
+	period_frames = miatoll ? MIATOLL_PERIOD_FRAMES : PERIOD_FRAMES;
 	if (level > 4) {
 		level = 4;
 	}
@@ -1634,6 +1654,10 @@ darwin_sound_dsp_up(void)
 	/* boot-arg sound_pause=MS: the pause after each step is said, for the loader to note it (default 1000; 0: none) */
 	PE_parse_boot_argn("sound_pause", &pause_ms, sizeof(pause_ms));
 	PE_parse_boot_argn("sound_guard_as", &guard_as, sizeof(guard_as));
+	/* boot-arg sound_latency_ms=MS: speaker pipeline latency reported to CoreAudio for haptic sync (default: DSP queue) */
+	if (PE_parse_boot_argn("sound_latency_ms", &latency_ms, sizeof(latency_ms)) && latency_ms > 1000) {
+		latency_ms = 1000;
+	}
 	PE_parse_boot_argn("sound_gain", &gain, sizeof(gain));
 	if (gain > DARWIN_GUARD_MAX_GAIN) {
 		gain = DARWIN_GUARD_MAX_GAIN;

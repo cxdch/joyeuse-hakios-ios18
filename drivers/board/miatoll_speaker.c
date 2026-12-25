@@ -383,6 +383,7 @@ reg_write_on(struct bus *b, uint8_t reg, uint8_t value)
 
 #define Q30_0DB                 0x40000000u
 #define VOLUME_FLOOR            (110 * 8)       /* -110 dB, the volume's lowest */
+#define VOLUME_FADE_FLOOR       (60 * 8)        /* -60 dB: below a phone speaker's audible floor; ramps start/end here */
 
 static uint32_t volume_now = VOLUME_FLOOR;      /* eighths of a dB under 0 dB, as the chip has it */
 static uint8_t page_now;                        /* the page the last write to TAS_PAGE chose */
@@ -467,16 +468,22 @@ q30_under(uint32_t below)
 }
 
 static bool
-volume_set(uint32_t below)
+volume_write_dvc(uint32_t below)
 {
 	uint32_t q = q30_under(below);
 
-	if (!put(TAS_PAGE, 2) || !put(TAS_DVC_CFG1 + 3, (uint8_t)q) || !put(TAS_DVC_CFG1 + 2, (uint8_t)(q >> 8)) ||
-	    !put(TAS_DVC_CFG1 + 1, (uint8_t)(q >> 16)) || !put(TAS_DVC_CFG1, (uint8_t)(q >> 24)) || !put(TAS_PAGE, 0)) {
+	if (!put(TAS_DVC_CFG1 + 3, (uint8_t)q) || !put(TAS_DVC_CFG1 + 2, (uint8_t)(q >> 8)) ||
+	    !put(TAS_DVC_CFG1 + 1, (uint8_t)(q >> 16)) || !put(TAS_DVC_CFG1, (uint8_t)(q >> 24))) {
 		return false;
 	}
 	volume_now = below;
 	return true;
+}
+
+static bool
+volume_set(uint32_t below)
+{
+	return put(TAS_PAGE, 2) && volume_write_dvc(below) && put(TAS_PAGE, 0);
 }
 
 static bool
@@ -579,7 +586,7 @@ power_up(void)
 	if (broken || !found) {
 		return false;
 	}
-	if (!volume_set(VOLUME_FLOOR) || !put(TAS_PWR_CTRL, PWR_SENSE_OFF | PWR_MUTE)) {
+	if ((volume_now != VOLUME_FLOOR && !volume_set(VOLUME_FLOOR)) || !put(TAS_PWR_CTRL, PWR_SENSE_OFF | PWR_MUTE)) {
 		return false;
 	}
 	wait_ms(5);
@@ -615,18 +622,37 @@ volume_go(uint32_t below, uint32_t step_ms)
 	if (below > VOLUME_FLOOR) {
 		below = VOLUME_FLOOR;
 	}
+	if (volume_now == below) {
+		return true;
+	}
+	/* Stay on page 2 across the ramp and skip the inaudible -110..-60 dB tail to cut wake-up latency (~20 ms vs ~60 ms). */
+	if (!put(TAS_PAGE, 2)) {
+		return false;
+	}
 	while (volume_now != below) {
-		uint32_t next = volume_now > below ? (volume_now - below > 48 ? volume_now - 48 : below) :
-		    (below - volume_now > 48 ? volume_now + 48 : below);
+		uint32_t next;
 
-		if (!volume_set(next)) {
+		if (volume_now > below) {
+			if (volume_now > VOLUME_FADE_FLOOR) {
+				next = below > VOLUME_FADE_FLOOR ? below : VOLUME_FADE_FLOOR;
+			} else {
+				next = volume_now - below > 48 ? volume_now - 48 : below;
+			}
+		} else {
+			if (volume_now >= VOLUME_FADE_FLOOR) {
+				next = below;
+			} else {
+				next = below - volume_now > 48 ? volume_now + 48 : below;
+			}
+		}
+		if (!volume_write_dvc(next)) {
 			return false;
 		}
 		if (volume_now != below && step_ms != 0) {
 			wait_ms(step_ms);
 		}
 	}
-	return true;
+	return put(TAS_PAGE, 0);
 }
 
 bool

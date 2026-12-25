@@ -181,6 +181,7 @@ mach_absolute_time(void)
 #define FAKE_SINK       1000    /* the file descriptor /dev/darwin-audio is given as */
 static int ioctls;
 static uint32_t ioctl_below, ioctl_muted;
+static uint32_t test_speaker_latency, test_actuator_latency;
 static char said_text[16384];
 
 static int
@@ -198,14 +199,19 @@ static int
 test_ioctl(int fd, unsigned long request, ...)
 {
 	va_list ap;
-	const uint32_t *v;
+	uint32_t *v;
 
 	va_start(ap, request);
-	v = va_arg(ap, const uint32_t *);
+	v = va_arg(ap, uint32_t *);
 	va_end(ap);
 	if (fd != FAKE_SINK) {
 		errno = EBADF;
 		return -1;
+	}
+	if (request == _IOR('r', 2, uint32_t[2])) {
+		v[0] = test_speaker_latency;
+		v[1] = test_actuator_latency;
+		return 0;
 	}
 	ioctls++;
 	ioctl_below = v[0];
@@ -388,12 +394,57 @@ scenario_speaker_and_actuator(void)
 	CHECK(times_said("darwin: audio: playing\n") == 1, "said to play %u times", times_said("darwin: audio: playing\n"));
 }
 
+static UInt32
+get_u32(AudioServerPlugInDriverRef d, AudioObjectID object, UInt32 selector, UInt32 scope)
+{
+	AudioObjectPropertyAddress a = { selector, scope, 0 };
+	UInt32 value = 0xffffffffu, size = 0;
+
+	if ((*d)->GetPropertyData(d, object, 0, &a, 0, NULL, sizeof(value), &size, &value) != 0 || size != sizeof(value)) {
+		return 0xffffffffu;
+	}
+	return value;
+}
+
+/*
+ * The speaker's and actuator's output latencies come from /dev/darwin-audio (DARWIN_AUDIO_GET_LATENCY),
+ * apply only to output/global scope (not input or other devices), and notify the HAL when they change
+ * after Initialize() (e.g. once the audio DSP finishes booting).
+ */
+static void
+scenario_latency(void)
+{
+	AudioServerPlugInDriverRef d;
+
+	test_actuator_latency = 768;
+	d = plugin();
+	CHECK(get_u32(d, OBJECT_SPEAKER, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput) == 0, "speaker starts at 0");
+	CHECK(get_u32(d, OBJECT_ACTUATOR, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput) == 768,
+	    "actuator latency from init");
+	CHECK(get_u32(d, OBJECT_SPEAKER_OUTPUT, kAudioStreamPropertyLatency, kAudioObjectPropertyScopeGlobal) == 0,
+	    "stream latency stays 0 (no double-counting)");
+
+	test_speaker_latency = 2880;
+	CHECK((*d)->StartIO(d, OBJECT_SPEAKER, 1) == 0, "speaker starts");
+	CHECK(changes == 2, "latency change notified (%d)", changes);
+	CHECK(get_u32(d, OBJECT_SPEAKER, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput) == 2880,
+	    "speaker output latency updated");
+	CHECK(get_u32(d, OBJECT_SPEAKER, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeGlobal) == 2880,
+	    "speaker global latency updated");
+	CHECK(get_u32(d, OBJECT_SPEAKER, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeInput) == 0,
+	    "speaker input latency stays 0");
+	CHECK(get_u32(d, OBJECT_CODEC, kAudioDevicePropertyLatency, kAudioObjectPropertyScopeInput) == 0,
+	    "codec latency stays 0");
+	CHECK((*d)->StopIO(d, OBJECT_SPEAKER, 1) == 0, "speaker stops");
+}
+
 int
 main(int argc, char **argv)
 {
 	static const struct { const char *name; void (*run)(void); } scenarios[] = {
 		{ "volume", scenario_volume },
 		{ "speaker_and_actuator", scenario_speaker_and_actuator },
+		{ "latency", scenario_latency },
 	};
 
 	if (argc < 2) {

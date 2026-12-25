@@ -223,6 +223,7 @@ static uint32_t guard_blocks;
 void darwin_guard_take_report(struct darwin_guard_report *report) { memset(report, 0, sizeof(*report)); report->blocks = guard_blocks; guard_blocks = 0; }
 int darwin_guard_decibels(uint64_t ratio __unused) { return 0; }
 void darwin_audio_set_sink(const char *name __unused, darwin_audio_sink_t sink __unused) { }
+void darwin_audio_set_latency(uint32_t frames __unused) { }
 /* the volume Darwin has set (DARWIN_AUDIO_SET_VOLUME): none, unless a scenario sets one */
 static volatile uint32_t darwin_below, darwin_generation;
 bool
