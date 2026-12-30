@@ -91,6 +91,14 @@ pac_strip "$OBJ/blue_test"
 $DYN -fobjc-arc -framework Foundation -o "$OBJ/oslog" "$RN/userland/oslog/oslog.m"
 pac_strip "$OBJ/oslog"
 "$LDID" -S"$RN/userland/oslog/oslog.entitlements" "$OBJ/oslog"
+# MobileGestalt CacheExtra helper (PearlIDCapability for software Face ID)
+$DYN -framework CoreFoundation -o "$OBJ/mg_extra" "$RN/userland/mg_extra.c"
+pac_strip "$OBJ/mg_extra"
+# Software Face ID engine (components/faceid/faceunlockd.m, job com.darwin.faceunlockd)
+$DYN -fobjc-arc -I"$US/src" -framework Foundation -framework CoreGraphics -framework CoreVideo -framework Vision -lobjc \
+	-o "$OBJ/faceunlockd" "$RN/../components/faceid/faceunlockd.m"
+pac_strip "$OBJ/faceunlockd"
+"$LDID" -S"$RN/../components/faceid/faceunlockd.entitlements" "$OBJ/faceunlockd"
 
 # --- the tree ----------------------------------------------------------------------------------------
 rm -rf "$T"
@@ -106,6 +114,8 @@ cp "$OBJ/net_test" "$T/bin/net_test"
 cp "$OBJ/devname_test" "$T/bin/devname_test"
 cp "$OBJ/oslog" "$T/bin/oslog"
 cp "$OBJ/blue_test" "$T/bin/blue_test"
+cp "$OBJ/mg_extra" "$T/bin/mg_extra"
+cp "$OBJ/faceunlockd" "$T/bin/faceunlockd"
 # EXTRA_BIN="FILE ...": more programs of ours for a job list (a probe), into /darwin/bin, through pacstrip as the others
 for f in ${EXTRA_BIN:-}; do
 	pac_strip "$f" "$T/bin/$(basename "$f")"
@@ -434,6 +444,9 @@ with open(sys.argv[2], 'wb') as f:
     plistlib.dump(job, f)
 PY
 fi
+cp "$RN/../components/faceid/com.darwin.faceunlockd.plist" "$J/com.darwin.faceunlockd.plist"
+cp "$RN/../components/faceid/com.darwin.faceunlockd.plist" "$T/LaunchDaemons/com.darwin.faceunlockd.plist"
+echo "  job com.darwin.faceunlockd"
 # The last migration: the first generation's var/ says 20F66 (16.5), so iOS 26 took itself for just updated
 # and ran DataMigrator, a progress bar on the screen in place of the lock screen. It is this build's own.
 #
@@ -596,6 +609,9 @@ echo "/darwin/lib/libdarwin-weather.dylib Weather WeatherWidget WeatherIntents W
 [ -f "$OBJ/libdarwin-screentime.dylib" ] && echo "/darwin/lib/libdarwin-screentime.dylib ScreenTimeAgent UsageTrackingAgent" >> "$T/etc/inject.conf"
 [ -f "$OBJ/libdarwin-powerlog.dylib" ] && echo "/darwin/lib/libdarwin-powerlog.dylib PerfPowerServices PerfPowerServicesExtended powerlogHelperd" >> "$T/etc/inject.conf"
 [ -f "$OBJ/libdarwin-battery-health.dylib" ] && echo "/darwin/lib/libdarwin-battery-health.dylib Preferences" >> "$T/etc/inject.conf"
+# Software passcode + Face ID (passcode before faceid so EnablePasscode* symbols resolve immediately)
+[ -f "$OBJ/libdarwin-passcode.dylib" ] && echo "/darwin/lib/libdarwin-passcode.dylib SpringBoard Preferences" >> "$T/etc/inject.conf"
+[ -f "$OBJ/libdarwin-faceid.dylib" ] && echo "/darwin/lib/libdarwin-faceid.dylib SpringBoard Preferences" >> "$T/etc/inject.conf"
 printf 'd\t755\t501\t501\t/private/var/darwin\n' >> "$T/etc/var.skel"
 # iOS 18 (18.7.8): not these. The island's library rewrites MobileGestalt's code where 26 and 27 have a function, and
 # SpringBoard ran into the middle of it (signal 4 at every start); locationd's links CoreGPS by a path 18 has not.
@@ -774,22 +790,26 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
 	[ -n "$LCTL" ] && break
 	sleep 1
 done
-[ -n "$LCTL" ] || exit 0
-BOOTARGS=$(sysctl -n kern.bootargs 2>/dev/null || true)
-for plist in /darwin/LaunchDaemons/*.plist; do
-	[ -f "$plist" ] || continue
-	label=${plist##*/}
-	label=${label%.plist}
-	if [ "$label" = "com.apple.PerfPowerServices" ]; then
-		case " $BOOTARGS " in
-		*" exec_deny= "*|*" exec_deny=") ;;
-		*) echo "load-daemons: skipping $label (pass exec_deny= to allow)"; continue ;;
-		esac
-	fi
-	if ! "$LCTL" list 2>/dev/null | grep -q "[[:space:]]${label}\$"; then
-		"$LCTL" load "$plist" 2>/dev/null && echo "load-daemons: loaded $label" || echo "load-daemons: failed $label"
-	fi
-done
+if [ -n "$LCTL" ]; then
+	BOOTARGS=$(sysctl -n kern.bootargs 2>/dev/null || true)
+	for plist in /darwin/LaunchDaemons/*.plist; do
+		[ -f "$plist" ] || continue
+		label=${plist##*/}
+		label=${label%.plist}
+		if [ "$label" = "com.apple.PerfPowerServices" ]; then
+			case " $BOOTARGS " in
+			*" exec_deny= "*|*" exec_deny=") ;;
+			*) echo "load-daemons: skipping $label (pass exec_deny= to allow)"; continue ;;
+			esac
+		fi
+		if ! "$LCTL" list 2>/dev/null | grep -q "[[:space:]]${label}\$"; then
+			"$LCTL" load "$plist" 2>/dev/null && echo "load-daemons: loaded $label" || echo "load-daemons: failed $label"
+		fi
+	done
+elif [ -x /darwin/bin/faceunlockd ]; then
+	/darwin/bin/faceunlockd >> /dev/console 2>&1 &
+	echo "load-daemons: started faceunlockd directly (no launchctl)"
+fi
 EOF
 chmod 755 "$T/bin/load-daemons"
 cat > "$T/bin/frida-start" <<'EOF'
@@ -805,7 +825,7 @@ fi
 exec /var/jb/usr/sbin/frida-server -l 0.0.0.0:27042
 EOF
 chmod 755 "$T/bin/frida-start"
-{ echo "/darwin/bin/var_store watch &"; echo "/darwin/bin/net_test namewatch &"; echo "/var/jb/bin/sh /var/jb/prep.sh &"; echo "/darwin/bin/sh /darwin/bin/load-daemons >> /var/daemons.log &"; echo "/var/jb/bin/sh /darwin/bin/frida-start >> /var/frida.log &"; [ -n "${SAPD_RC:-}" ] && echo "/usr/local/sapd >> /var/sapd.log &"; echo "/darwin/bin/xtra_fetch >> /var/xtra.log &"; cat $T/etc/rc.jobs; } > $T/etc/rc.jobs.new && mv $T/etc/rc.jobs.new $T/etc/rc.jobs
+{ echo "/darwin/bin/var_store watch &"; echo "/darwin/bin/mg_extra -w 300 faceid-boot >> /var/mg_extra.log &"; echo "/darwin/bin/net_test namewatch &"; echo "/var/jb/bin/sh /var/jb/prep.sh &"; echo "/darwin/bin/sh /darwin/bin/load-daemons >> /var/daemons.log &"; echo "/var/jb/bin/sh /darwin/bin/frida-start >> /var/frida.log &"; [ -n "${SAPD_RC:-}" ] && echo "/usr/local/sapd >> /var/sapd.log &"; echo "/darwin/bin/xtra_fetch >> /var/xtra.log &"; cat $T/etc/rc.jobs; } > $T/etc/rc.jobs.new && mv $T/etc/rc.jobs.new $T/etc/rc.jobs
 # The image is what somebody would be handed to run this on a second phone, and two of the things put in it
 # are secrets: the Wi-Fi network's name and passphrase, and this machine's ssh keys. One small file each in
 # an image of megabytes: said here, and the image is then readable by its owner alone.

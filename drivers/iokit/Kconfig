@@ -27,6 +27,11 @@ config IOKIT_KEYSTORE
 	help
 	  AppleKeyStore for a device without a passcode (MiniAppleKeyStore.cpp).
 
+config IOKIT_CREDENTIAL_MANAGER
+	def_bool y
+	help
+	  AppleCredentialManager for authentication contexts when no passcode is set (MiniAppleCredentialManager.cpp).
+
 config IOKIT_MEDIA
 	def_bool QCOM_UFS
 	help

@@ -158,6 +158,12 @@ $DYN -fobjc-arc -dynamiclib -install_name /darwin/lib/libdarwin-powerlog.dylib -
 	-o "$O/libdarwin-powerlog.dylib" "$RN/../components/power/inject_powerlog.m"
 $DYN -fobjc-arc -dynamiclib -install_name /darwin/lib/libdarwin-battery-health.dylib -framework Foundation -framework CoreFoundation -lobjc \
 	-o "$O/libdarwin-battery-health.dylib" "$RN/../components/power/battery_health.m"
+# Software device passcode and Face ID (components/passcode/, components/faceid/)
+$DYN -fobjc-arc -dynamiclib -install_name /darwin/lib/libdarwin-passcode.dylib -framework Foundation -lobjc \
+	-o "$O/libdarwin-passcode.dylib" "$RN/../components/passcode/passcode.m"
+$DYN -fobjc-arc -dynamiclib -install_name /darwin/lib/libdarwin-faceid.dylib -framework Foundation -framework UIKit \
+	-framework QuartzCore -framework CoreGraphics -lobjc \
+	-o "$O/libdarwin-faceid.dylib" "$RN/../components/faceid/faceid.m"
 for f in "$O"/*.dylib "$O/DarwinAudio"; do
 	pac_strip "$f"
 	"$LDID" -S "$f"

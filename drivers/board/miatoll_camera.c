@@ -3095,6 +3095,10 @@ camdev_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 			return EINVAL;
 		}
 		lck_mtx_lock(&darwin_lock);
+		if (darwin_streaming && hw_index == c.a && (c.b == ~0u || c.b == darwin_mode_n)) {
+			lck_mtx_unlock(&darwin_lock);
+			return 0;
+		}
 		darwin_switch_mode = c.b;
 		darwin_switch_to = c.a + 1;
 		lck_mtx_unlock(&darwin_lock);

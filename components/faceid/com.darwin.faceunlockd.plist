@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Software Face ID engine (/darwin/bin/faceunlockd, components/faceid/faceunlockd.m).
+     Runs as root to read /dev/darwin-camera and keep enrolled prints 0600 in
+     /var/mobile/Library/Preferences/com.darwin.faceunlock.plist. Serves SpringBoard and Settings only. -->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.darwin.faceunlockd</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/darwin/bin/faceunlockd</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>30</integer>
+	<key>UserName</key>
+	<string>root</string>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>StandardErrorPath</key>
+	<string>/dev/console</string>
+</dict>
+</plist>
